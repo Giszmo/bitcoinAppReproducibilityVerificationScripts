@@ -230,13 +230,14 @@ cd /w
 mkdir -p deb && cd deb && ar x ../official/official.deb 2>/dev/null || { echo "ERR not an ar archive"; exit 3; }
 c="$(ls control.tar.* 2>/dev/null | head -1)"
 [ -n "$c" ] || { echo "ERR no control.tar.*"; exit 3; }
-tar -xOf "$c" ./control 2>/dev/null | sed -n 's/^Version: */VERSION=/p; s/^Package: */PACKAGE=/p; s/^Architecture: */ARCH=/p'
+{ tar -xOf "$c" ./control 2>/dev/null || tar -xOf "$c" control 2>/dev/null; } | sed -n 's/^Version: */VERSION=/p; s/^Package: */PACKAGE=/p; s/^Architecture: */ARCH=/p'
 META
 meta="$(ws_ctr run --rm --name "${RUN_TAG}-meta" $(ws_user_flags) -v "${workspace}:/w" --entrypoint bash "$HELPER" /w/ctx/meta.sh)" \
     || nov "cannot read the official .deb's control file (${meta:-no output})"
 rm -rf "${workspace}/deb"
 deb_version="$(sed -n 's/^VERSION=//p' <<<"$meta")"; deb_arch="$(sed -n 's/^ARCH=//p' <<<"$meta")"
 echo "  Package: $(sed -n 's/^PACKAGE=//p' <<<"$meta")  Version: ${deb_version}  Architecture: ${deb_arch}"
+[[ -n "$deb_arch" ]] || nov "no Package/Version/Architecture in the official .deb's control file"
 [[ "$deb_arch" == amd64 ]] || inv "the official .deb is for '${deb_arch}', not amd64"
 [[ "$deb_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || nov "unexpected Version '${deb_version}' in the official .deb"
 if [[ -z "$version_arg" ]]; then version_arg="$deb_version"
@@ -252,7 +253,10 @@ fi
 # The release run's start time pins apt (snapshot.ubuntu.com) and tauri-cli (crates.io), the two
 # inputs release.yml leaves floating. Without the GitHub API, the tag commit's time is used.
 ws_fetch "https://api.github.com/repos/${GH_REPO}/actions/workflows/release.yml/runs?event=push&branch=${TAG}&status=success&per_page=5" "${DL_DIR}/runs.json"
-ws_fetch "https://crates.io/api/v1/crates/tauri-cli/versions?per_page=100" "${DL_DIR}/tauri-cli.json"
+# crates.io refuses requests without a User-Agent, so plain curl here instead of ws_fetch.
+curl -fsSL --retry 3 --max-time 120 -A "WalletScrutiny build script ${SCRIPT_NAME} (walletscrutiny.com)" \
+    -o "${DL_DIR}/tauri-cli.json" "https://crates.io/api/v1/crates/tauri-cli/versions?per_page=100" < /dev/null \
+    || nov "could not read the tauri-cli versions from crates.io"
 cat > "$ctx/pick.py" <<'PICK'
 import json, re, sys
 runs = json.load(open("/w/official/runs.json")).get("workflow_runs", [])
