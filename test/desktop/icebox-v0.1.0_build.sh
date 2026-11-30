@@ -130,6 +130,7 @@ Usage: $SCRIPT_NAME [--version <x.y.z>] [--binary <file.deb | directory>] [--arc
   --arch     x86_64-linux-gnu (default; the only one rebuilt here).
   --type     deb (default; the only one rebuilt here).
   Env: BUILD_JOBS=N caps cargo's parallel jobs (does not change the output).
+       APT_SNAPSHOT=0 skips snapshot.ubuntu.com; APT_SNAPSHOT_TIMEOUT=S (default 1200) caps it.
 USAGE
 }
 while [[ $# -gt 0 ]]; do
@@ -286,20 +287,55 @@ echo "  tauri-cli:    ${TAURI_CLI} (newest 2.x on crates.io before the run)"
 echo "  apt snapshot: https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}"
 ws_ctr rmi -f "$HELPER" >/dev/null 2>&1 || true
 
-banner "PHASE 2: BUILD IMAGE (ubuntu 22.04, apt as of the release run)"
+banner "PHASE 2: BUILD IMAGE (ubuntu 22.04, apt as of the release run when the snapshot answers)"
+# The snapshot pins apt to the release run. snapshot.ubuntu.com is often slow or answers 503, so
+# it gets a time budget (APT_SNAPSHOT_TIMEOUT seconds, default 1200); after that, or with
+# APT_SNAPSHOT=0, the live archive is used and the notes say so.
+cat > "$ctx/apt.sh" <<'APT'
+set -u
+export DEBIAN_FRONTEND=noninteractive
+A="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+apt-get $A update -qq && apt-get $A install -y -qq --no-install-recommends ca-certificates >/dev/null || exit 100
+cp /etc/apt/sources.list /etc/apt/sources.list.archive
+use_snapshot() {
+  for s in jammy jammy-updates jammy-security; do
+    echo "deb https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT $s main restricted universe multiverse"
+  done > /etc/apt/sources.list
+  for i in 1 2 3 4 5; do
+    apt-get $A update -qq > /tmp/u 2>&1; cat /tmp/u
+    grep -q '^[EW]: ' /tmp/u || break
+    [ "$i" = 5 ] && return 1
+    echo "snapshot not ready, retry $i in 30 s"; sleep 30
+  done
+  apt-get $A install -y -qq --no-install-recommends $PKGS >/dev/null
+}
+src=archive
+if [ "$USE_SNAPSHOT" = 1 ]; then
+  if timeout "$BUDGET" bash -c "$(declare -f use_snapshot); A='$A' SNAPSHOT='$SNAPSHOT' PKGS='$PKGS'; use_snapshot"; then src="snapshot $SNAPSHOT"
+  else echo "snapshot.ubuntu.com failed or took over $BUDGET s: using the live archive"
+    cp /etc/apt/sources.list.archive /etc/apt/sources.list; rm -rf /var/cache/apt/archives/partial/*; fi
+fi
+if [ "$src" = archive ]; then
+  apt-get $A update -qq && apt-get $A install -y -qq --no-install-recommends $PKGS >/dev/null || exit 100
+fi
+echo "$src" > /apt-source.txt
+dpkg-query -W -f='${Package} ${Version}\n' > /apt-versions.txt
+APT
+APT_SNAPSHOT_TIMEOUT="${APT_SNAPSHOT_TIMEOUT:-1200}"
+[[ "$APT_SNAPSHOT_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || inv "APT_SNAPSHOT_TIMEOUT must be a positive number of seconds"
+case "${APT_SNAPSHOT:-1}" in 0|1) ;; *) inv "APT_SNAPSHOT must be 0 or 1" ;; esac
 cat > "$ctx/Containerfile" <<EOF
 FROM ${UBUNTU_IMAGE}
-ENV DEBIAN_FRONTEND=noninteractive
-# ca-certificates first (from the live archive), so apt can reach the https-only snapshot service.
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates >/dev/null \\
- && printf 'deb https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT} jammy main restricted universe multiverse\ndeb https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT} jammy-updates main restricted universe multiverse\ndeb https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT} jammy-security main restricted universe multiverse\n' > /etc/apt/sources.list \\
- && apt-get update -qq && apt-get install -y -qq --no-install-recommends ${APT_PACKAGES} >/dev/null \\
- && dpkg-query -W -f='\${Package} \${Version}\n' > /apt-versions.txt
+COPY apt.sh /apt.sh
+RUN SNAPSHOT='${SNAPSHOT}' PKGS='${APT_PACKAGES}' USE_SNAPSHOT='${APT_SNAPSHOT:-1}' BUDGET='${APT_SNAPSHOT_TIMEOUT}' bash /apt.sh
 EOF
 log_info "Building ${IMAGE}"
 ws_ctr build -t "$IMAGE" -f "$ctx/Containerfile" "$ctx" > "${LOG_DIR}/image.log" 2>&1 \
     || { tail -20 "${LOG_DIR}/image.log"; nov "could not build the build image (see ${LOG_DIR}/image.log)"; }
 ws_ctr run --rm --name "${RUN_TAG}-meta" "$IMAGE" cat /apt-versions.txt > "${LOG_DIR}/apt-versions.txt" || nov "could not list the image's packages"
+APT_SOURCE="$(ws_ctr run --rm --name "${RUN_TAG}-meta" "$IMAGE" cat /apt-source.txt)" || nov "could not read the image's apt source"
+if [[ "$APT_SOURCE" == snapshot* ]]; then log_success "apt packages from ${APT_SOURCE}"
+else log_warn "apt packages from the live archive, not the release-day snapshot"; fi
 grep -E '^(libwebkit2gtk-4\.1-dev|gcc-11|libc6|libssl-dev|patchelf) ' "${LOG_DIR}/apt-versions.txt" | sed 's/^/  /'
 
 # SOURCE -----------------------------------------------------------------------------
@@ -379,6 +415,10 @@ echo "MEMBERS=$(grep -c '^[<>]' members.diff)"
 echo "LISTING=$(grep -c '^[<>]' listing.diff)"
 echo "MTIMES=$(grep -c '^[<>]' mtimes.diff)"
 echo "FILES=$(awk '{print $3}' files.diff | sort -u | grep -c .)"
+echo "DATA_FILES=$(awk '{print $3}' files.diff | grep '^data/' | sort -u | grep -c .)"
+for s in official built; do tar -tf "$s"/ar/data.tar.* > "$s/data-order.txt"; sort "$s/control/md5sums" > "$s/md5sums.sorted" 2>/dev/null; done
+echo "ORDER_SAME=$(cmp -s official/data-order.txt built/data-order.txt && echo yes || echo no)"
+echo "MD5_SORTED_SAME=$(cmp -s official/md5sums.sorted built/md5sums.sorted && echo yes || echo no)"
 b=data/usr/bin/icebox
 echo "BIN_OFFICIAL=$(sha256sum official/$b 2>/dev/null | cut -c1-64)"
 echo "BIN_BUILT=$(sha256sum built/$b 2>/dev/null | cut -c1-64)"
@@ -422,6 +462,13 @@ else
 fi
 if [[ -n "$bin_off" && "$bin_off" == "$bin_built" ]]; then bin_note="usr/bin/icebox is identical"
 else bin_note="usr/bin/icebox differs"; fi
+# Diagnostic only (the verdict stays byte-for-byte): tauri-bundler's deb walks the build folder
+# unsorted and stamps each entry with its on-disk mtime, so order and mtimes follow the build host.
+meta_only=""
+if [[ "$VERDICT" != reproducible && "$n_members" == 0 && "$n_listing" == 0 && "$(kv DATA_FILES)" == 0 && "$(kv MD5_SORTED_SAME)" == yes ]]; then
+    meta_only="Every installed file matches in content, mode, owner and size; only entry mtimes (${n_mtimes} lines) and entry order (same order: $(kv ORDER_SAME)) differ, which tauri-bundler's deb packer takes from the build host."
+    log_warn "$meta_only"
+fi
 
 diff_text="$(
     if [[ "$VERDICT" == reproducible ]]; then echo "(none: .deb identical)"
@@ -437,11 +484,12 @@ ws_results_block "$APP_ID" "N/A (unsigned; GitHub build provenance attestation)"
 echo ""
 echo "builtHash:       ${built_hash}"
 echo "variant:         ${ARCH} ${TYPE}, cargo tauri build --bundles deb -- --locked"
-echo "environment:     ${UBUNTU_IMAGE}, apt snapshot ${SNAPSHOT}, Rust ${toolchain}, tauri-cli ${TAURI_CLI}, ${WS_ENGINE}"
+echo "environment:     ${UBUNTU_IMAGE}, apt ${APT_SOURCE}, Rust ${toolchain}, tauri-cli ${TAURI_CLI}, ${WS_ENGINE}"
 echo "workspace:       ${workspace}"
 echo ""
-ws_write_yaml "$VERDICT" "Rebuilt ${OFFICIAL_NAME} from tag ${TAG} (${commit}) the way release.yml does on ubuntu-22.04: ubuntu:22.04 with apt from snapshot.ubuntu.com at ${SNAPSHOT} (start of release run ${RUN_ID}), Rust ${toolchain}, tauri-cli ${TAURI_CLI}, cargo tauri build --bundles deb -- --locked under /home/runner.
-Official ${app_hash}; built ${built_hash}. Verdict is byte-for-byte on the .deb; ${bin_note}; ${n_files} differing file(s) and ${n_mtimes} mtime difference(s) after unpacking.
+ws_write_yaml "$VERDICT" "Rebuilt ${OFFICIAL_NAME} from tag ${TAG} (${commit}) the way release.yml does on ubuntu-22.04: ubuntu:22.04 with apt from ${APT_SOURCE/#snapshot/snapshot.ubuntu.com} (release run ${RUN_ID} started ${RUN_TIME}), Rust ${toolchain}, tauri-cli ${TAURI_CLI}, cargo tauri build --bundles deb -- --locked under /home/runner.
+Official ${app_hash}; built ${built_hash}. Verdict is byte-for-byte on the .deb; ${bin_note}; ${n_files} differing file(s) and ${n_mtimes} mtime difference(s) after unpacking.${meta_only:+
+$meta_only}
 Only the Linux .deb is checked; AppImage, rpm, msi, dmg and the Android APK are not." ${YAML_HASHES[@]+"${YAML_HASHES[@]}"}
 [[ "$VERDICT" == "reproducible" ]] && exit 0
 exit 1
