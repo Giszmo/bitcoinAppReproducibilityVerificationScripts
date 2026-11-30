@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# icebox-v0.2.0_build.sh - Icebox (Frostsnap desktop wallet) Linux deb, rpm and AppImage verification
-# Version:          v0.2.0
+# icebox-v0.2.1_build.sh - Icebox (Frostsnap desktop wallet) Linux deb, rpm and AppImage verification
+# Version:          v0.2.1
 # Last modified by: Claude Code for Danny
 # Last modified on: 2026-11-30
 # Organization:     WalletScrutiny.com
@@ -35,8 +35,8 @@
 #  4. The AppImage copies libraries from the build host (linuxdeploy), and Tauri downloads
 #     linuxdeploy's appimage plugin from a floating "continuous" release at build time.
 
-SCRIPT_VERSION="v0.2.0"
-SCRIPT_NAME="icebox-v0.2.0_build.sh"
+SCRIPT_VERSION="v0.2.1"
+SCRIPT_NAME="icebox-v0.2.1_build.sh"
 SCRIPT_PATH="$(readlink -f "$0")"
 if [[ -f "$SCRIPT_PATH" ]]; then
     SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" | awk '{print $1}')"
@@ -504,8 +504,8 @@ if [[ -n "$(kv BIN_BYTES)" ]]; then
     echo "  usr/bin/icebox differing bytes: $(kv BIN_BYTES); .comment same: $(kv BIN_COMMENT_SAME); section layout same: $(kv BIN_SECTIONS_SAME); .text same: $(kv BIN_TEXT_SAME)"
 fi
 if [[ -s "$CMP_DIR/files.diff" ]]; then
-    section "Differing files (first 10; full list: ${CMP_DIR}/files.diff)"
-    awk '{print $3}' "$CMP_DIR/files.diff" | sort -u | head -10 | sed 's/^/  /'
+    section "Differing files (first 5; full list: ${CMP_DIR}/files.diff)"
+    awk '{print $3}' "$CMP_DIR/files.diff" | sort -u | head -5 | sed 's/^/  /'
 fi
 
 if [[ "$built_hash" == "$app_hash" ]]; then
@@ -535,6 +535,7 @@ diff_text="$(
 echo ""
 ws_results_block "$APP_ID" "N/A (unsigned; GitHub build provenance attestation)" "$version_arg" "N/A" "$VERDICT" "$app_hash" "$commit" "$diff_text"
 echo ""
+echo "Hashes: publish appHash (the official ${TYPE} as downloaded); builtHash is our rebuild, for comparison only."
 echo "builtHash:       ${built_hash}"
 echo "variant:         ${ARCH} ${TYPE}, cargo tauri build --bundles ${TYPE} -- --locked"
 echo "environment:     ${UBUNTU_IMAGE}, apt ${APT_SOURCE}, Rust ${toolchain}, tauri-cli ${TAURI_CLI}, ${WS_ENGINE}"
