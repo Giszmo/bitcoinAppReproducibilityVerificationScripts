@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# greenandroid-v0.5.0_build.sh - Blockstream Green (com.greenaddress.greenbits_android_wallet) Android reproducible build verification
-# Version:       v0.5.0
+# greenandroid-v0.5.1_build.sh - Blockstream Green (com.greenaddress.greenbits_android_wallet) Android reproducible build verification
+# Version:       v0.5.1
 # Organization:  WalletScrutiny.com
 # Last modified by: Claude Code for Danny
-# Last modified on: 2026-11-30
+# Last modified on: 2026-12-01
 # Project:       https://github.com/Blockstream/green_android
 # Changelog:     ~/work/ws-notes/script-notes/android/com.greenaddress.greenbits_android_wallet/changelog.md
 # DISCLAIMER: for reproducible build verification and legitimate security research only, as-is,
@@ -19,8 +19,8 @@
 # Library ws-rb-core (#1023); build-lock.json from the Gradle cache (#1000) never changes the verdict.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_NAME="greenandroid-v0.5.0_build.sh"
-SCRIPT_VERSION="v0.5.0"
+SCRIPT_NAME="greenandroid-v0.5.1_build.sh"
+SCRIPT_VERSION="v0.5.1"
 SCRIPT_SHA256="$(sha256sum "$(readlink -f "$0")" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
 echo "${SCRIPT_NAME} ${SCRIPT_VERSION} sha256:${SCRIPT_SHA256}"
@@ -269,7 +269,7 @@ build_gdk() {
     ws_info "Building GDK for ${a}..."
     mkdir -p "${WS_WORKDIR}/gdk_built/${a}"
     ws_ctr run --rm -v "${GDK}:/root/gdk" -v "${WS_WORKDIR}/gdk_built/${a}:/output" "$GDK_IMG" \
-      bash -c "./tools/build.sh --install /output --ndk ${a}" || ws_no_verdict "GDK build for ${a} failed; no verdict on the app"
+      bash -c "./tools/build.sh --ndk ${a} --buildtype release --no-deps-rebuild --external-deps-dir /prebuild/android-${a} --install /output" || ws_no_verdict "GDK build for ${a} failed; no verdict on the app"
   done
   ws_info "Official GDK tarball ${GDK_TAG} (sha256 from gdk/fetch_android_binaries.sh)..."
   mkdir -p "${WS_WORKDIR}/gdk_official"
@@ -560,6 +560,7 @@ Official artifact kind: ${ARTIFACT_KIND} (${KIND_WHY}). Official ${APP_HASH}; bu
 GDK binaries vs the official GDK tarball: ${GDK_VERDICT}. Greenlight: ${GL_NOTE}.
 gradle-wrapper.jar: ${WRAPPERS//$'\n'/; }. Build log lines with SKIP: ${SKIPS}.
 Not covered (C11): ${C11_GAP}.
+GDK: image rebuilt from docker/android/Dockerfile (not CI's pinned image), CI's build.sh flags (deps from source in /prebuild).
 Build differs from upstream CI: image rebuilt from contrib/Dockerfile (not CI's published image), unsigned, --no-daemon, -x test, CI unset, Gradle home in the workspace.
 Differences counted: ${#UNACCEPTED[@]}. Accepted (${#ACCEPTED[@]}):
 ${acc:-  - none}"
