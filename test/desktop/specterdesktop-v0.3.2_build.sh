@@ -1,9 +1,9 @@
 #!/bin/bash
 # specterdesktop_build.sh — Specter Desktop (Linux specterd zip and Electron AppImage) reproducible build verification
-# Version: v0.3.1
+# Version: v0.3.2
 # Organization: WalletScrutiny.com
 # Last modified by: Daniel Garcia
-# Last modified on: 2026-11-17
+# Last modified on: 2026-12-01
 # Project: https://github.com/cryptoadvance/specter-desktop
 # Disclaimer: for reproducible-build verification and research only. No warranty; users assume all risk and are responsible for legal compliance; the developers assume no liability for misuse.
 # Steps: take the official release file (--binary or the GitHub release) and check it against the
@@ -22,7 +22,7 @@
 # Exit codes: 0 = reproducible, 1 = not_reproducible or ftbfs, 2 = invalid parameters, 130 = stopped.
 set -euo pipefail
 
-SCRIPT_VERSION="v0.3.1"
+SCRIPT_VERSION="v0.3.2"
 APP_ID="specter"
 GH_REPO="cryptoadvance/specter-desktop"
 REPO_URL="https://github.com/${GH_REPO}.git"
@@ -55,6 +55,7 @@ APP_ARCH=""
 APP_TYPE=""
 BINARY_PATH=""
 KEEP_IMAGE=false
+HASHSEED="not set"
 EXEC_DIR="$(pwd -P)"
 RESULTS_FILE="$(dirname "$(readlink -f "$0")")/COMPARISON_RESULTS.yaml"
 WORK_DIR=""
@@ -427,9 +428,21 @@ run_build() {
 }
 
 # release.yml, job build-specterd-linux, step for step (pip runs as the runner user, not root).
+# From v2.4.0 that job sets PYTHONHASHSEED for its "Build specterd" step; it is read from the tag.
 build_specterd() {
+    local wf="${WORK_DIR}/src/.github/workflows/release.yml" seed_line=":"
+    HASHSEED=$(awk '/^  build-specterd-linux:/{f=1;next} f&&/^  [A-Za-z0-9_-]+:/{f=0}
+        f&&/PYTHONHASHSEED:/{v=$2; gsub(/["\047]/,"",v); print v; exit}' "$wf" 2>/dev/null || true)
+    if [[ -z "$HASHSEED" ]]; then
+        HASHSEED="not set"
+    elif [[ "$HASHSEED" =~ ^[0-9]+$ ]]; then
+        seed_line="export PYTHONHASHSEED=${HASHSEED}"
+    else
+        die "release.yml sets PYTHONHASHSEED to '${HASHSEED}', which this script does not handle; no COMPARISON_RESULTS.yaml written"
+    fi
     echo ""
     echo "Building specterd v${APP_VERSION} as release.yml does (PyPI as of ${CUTOFF})..."
+    echo "PYTHONHASHSEED for the specterd step (from the tag's release.yml): ${HASHSEED}"
     run_build specterd '
         set -euo pipefail
         unset CI GITHUB_ACTIONS
@@ -448,6 +461,7 @@ build_specterd() {
         pip install -r pyinstaller/requirements.txt
         pip freeze > /w/pip-freeze.txt
         echo STEP=compile
+        '"$seed_line"'
         echo "v$1" > pyinstaller/version.txt
         cd pyinstaller
         pyinstaller specterd.spec
@@ -549,7 +563,7 @@ compare_tarball() {
         INNER_TOTAL=$(cut -f1 "${WORK_DIR}/official-tree.list" "${WORK_DIR}/built-tree.list" | sort -u | grep -c .)
         INNER_DIFF=$(grep -cE '^(ONLY_OFFICIAL|ONLY_BUILT|DIFFER) ' "${WORK_DIR}/filesystem-diff.txt" || true)
         # A .pyc differs either in code or only in marshal encoding: reference flags and set order come
-        # from refcounts and the hash seed of the compiling process (PYTHONHASHSEED is not fixed upstream).
+        # from refcounts and the hash seed of the compiling process (upstream fixes PYTHONHASHSEED only from v2.4.0).
         PYC_CLASS=$(tool 'python3 /w/helper.py pyc /w/filesystem-diff.txt /w/x-official /w/x-built' || echo "not classified")
         echo "Differing .pyc files: ${PYC_CLASS}"
     fi
@@ -568,7 +582,8 @@ hashes:
   - ${APP_HASH}
 notes: |
   Built tag v${APP_VERSION} (${APP_COMMIT}) as release.yml job build-specterd-linux does: Ubuntu 26.04,
-  setup-python ${PY_VERSION} at the toolcache path, the runner checkout path, apt and PyPI packages as of
+  setup-python ${PY_VERSION} at the toolcache path, the runner checkout path, PYTHONHASHSEED ${HASHSEED} (from the tag's
+  release.yml), apt and PyPI packages as of
   the official build time ${CUTOFF} (pip --uploaded-prior-to; upstream pins hashes for requirements.txt only).
   Compared specterd from ${ASSET_NAME} byte for byte (official ${OFF_BIN_HASH}, built ${BLT_BIN_HASH}),
   plus udev rules and README. The zip itself is not compared: it stores build timestamps and owners.
