@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# peachandroid-v0.3.2_build.sh - Peach Bitcoin (Android) reproducible build verification
-# Version:          v0.3.2
+# peachandroid-v0.3.3_build.sh - Peach Bitcoin (Android) reproducible build verification
+# Version:          v0.3.3
 # Last modified by: Claude Opus 5.5 for Danny Garcia
 # Last modified on: 2026-12-03
 # Organization:     WalletScrutiny.com
@@ -25,8 +25,8 @@
 #   download failures and killed steps give no verdict and no YAML (#1036).
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_NAME="peachandroid-v0.3.2_build.sh"
-SCRIPT_VERSION="v0.3.2"
+SCRIPT_NAME="peachandroid-v0.3.3_build.sh"
+SCRIPT_VERSION="v0.3.3"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -81,7 +81,7 @@ BUNDLETOOL_VERSION="1.18.3" BUNDLETOOL_SHA256="a099cfa1543f55593bc2ed16a70a7c67f
 APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
 BUILDLOCK_REV="6eb3c49f860de9b6fbe152cb0c71dd9a4413a979"
 BUILDLOCK_SHA256="fc1d41a45cd1fb455edab9478078c827937761c85966272f4487930f718f8812"
-# Validates build-lock.json; prints the Gradle artifact count.
+# Checks build-lock.json; prints the Gradle artifact count.
 read -r -d '' BL_CHECK <<'EOF' || true
 import json, re, sys
 p, app, ver, commit = sys.argv[1:5]
@@ -92,7 +92,7 @@ n = sum(1 for x in j["artifacts"] if x.get("ecosystem") == "gradle" and re.fullm
 if bad or n == 0: sys.exit(f"fields not matching: {bad}; Gradle artifacts: {n}")
 print(n)
 EOF
-# Picks the newest release of VERSION (or build CODE) that has ASSET and a sha256 manifest.
+# Picks the newest release of VERSION (or build CODE) with ASSET and a sha256 manifest.
 read -r -d '' REL_PICK <<'PY' || true
 import json, re, sys
 rels, ver, code, asset = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3], sys.argv[4]
@@ -106,7 +106,7 @@ if not hits: sys.exit(1)
 c, t, x, m = max(hits, key=lambda h: h[0])
 print(c, t, (x.get("digest") or "").removeprefix("sha256:"), x["browser_download_url"], m["browser_download_url"])
 PY
-# .env.production is not in git; these are the endpoints the 0.69.0 (409) bundle holds (--dotenv replaces them).
+# .env.production is not in git; endpoints as in the 0.69.0 (409) bundle (--dotenv replaces them).
 ENV_DEFAULT='NETWORK=bitcoin
 DEV=false
 API_URL=https://api.peachbitcoin.com
@@ -283,7 +283,7 @@ for A in "$@"; do A="/w/official/$A"
   signer="$(printf '%s\n' "$sv" | awk '/Signer #1 certificate SHA-256/{print $NF; exit}')"
   echo "$(basename "$A")|${pkg}|$(g versionName)|$(g versionCode)|$(g split)|${abis}|${minsdk}|${signer}" >> $O/apks.txt
   echo "[META] $(basename "$A"): ${pkg} $(g versionName) ($(g versionCode)) split '$(g split)' abis ${abis:-none} minSdk ${minsdk} signer ${signer:-?}"
-  # Build paths baked into native libs: checkout root (cut at the first node_modules) and Gradle home.
+  # Build paths in the native libs: checkout root (cut at the first node_modules), Gradle home.
   for so in $(unzip -Z1 "$A" 'lib/*.so' 2>/dev/null); do unzip -p "$A" "$so" | strings; done > /tmp/s.txt 2>/dev/null
   r="$(grep -oE '(/[A-Za-z0-9._-]+)+/node_modules/' /tmp/s.txt | grep -v '/\.gradle/' | sed 's|/node_modules/.*||' | sort | uniq -c | sort -rn | awk 'NR==1{print $2}')"
   [[ -z "$r" ]] || echo "src_root=${r}" >> $O/inputs.txt
@@ -332,7 +332,7 @@ if [[ "$MODE" == splits ]]; then
   SDK="${WS_DEVICE_SDK:-$MIN_SDK}"
   [[ "$SDK" =~ ^[0-9]+$ ]] || inv "No device API level (base.apk minSdkVersion '${MIN_SDK}'); set WS_DEVICE_SDK."
 else
-  # GitHub releases: per-ABI APK (one ABI) or universal (all four), as upstream's splits.abi block builds them.
+  # GitHub releases: per-ABI APK or universal (all four), as upstream's splits.abi builds them.
   [[ -n "$MAIN_ABIS" ]] || inv "${MAIN} has no native code: not a GitHub release APK (a Play base.apk needs its splits)."
   TASK=assembleProdRelease BUILT="out/apk/app-prod-universal-release.apk"
   [[ "$MAIN_ABIS" == *,* ]] || BUILT="out/apk/app-prod-${MAIN_ABIS}-release.apk"
@@ -351,7 +351,7 @@ git config --global --add url.https://github.com/.insteadOf git@github.com:
 echo "=== Clone ${REPO_URL} === $(date)"
 git clone -q --filter=blob:none "$REPO_URL" "$SRC" || exit 10
 cd "$SRC" || exit 10
-# versionName is reused across builds and tag names can be wrong: match the versionCode in v<name>(<code>).
+# versionName is reused and tag names can be wrong: match the versionCode in v<name>(<code>).
 t="$(git tag -l | grep -E "^v[0-9][0-9.]*-?\(${VCODE}\)$" || true)"; n="$(grep -c . <<< "$t" || true)"
 if [[ -n "$REV" ]]; then
   c="$(git rev-parse -q --verify "${REV}^{commit}")" || { git fetch -q origin "$REV" 2>/dev/null; c="$(git rev-parse -q --verify "${REV}^{commit}")"; }
@@ -371,10 +371,10 @@ else echo "Tags for build ${VCODE}: ${n}" > /w/out/tag.txt; fi
 echo "=== Revision under build: $(git log -1 --format='%H %ci %s' | cut -c1-120)"
 gv="$(sed -n 's/^ *versionName "\(.*\)"/\1/p' android/app/build.gradle | head -1)"
 [[ "$gv" == "$VNAME" ]] || echo "WARNING: build.gradle declares versionName ${gv}, the APK is ${VNAME}"
-# versionCode is not in git: upstream raises it locally before a release (prepareRelease.sh reads it there).
+# versionCode is not in git: upstream raises it locally before a release.
 sed -i -E "s/^( *versionCode )[0-9]+ *$/\1${VCODE}/" android/app/build.gradle
 grep -qE "^ *versionCode ${VCODE}$" android/app/build.gradle || exit 18
-# C11: a committed build tool, checked against Gradle's published wrapper checksums.
+# C11: a committed build tool, checked against Gradle's published checksums.
 wv="$(sed -n 's/^distributionUrl=.*gradle-\([0-9][0-9.]*\)-\(bin\|all\)\.zip$/\1/p' android/gradle/wrapper/gradle-wrapper.properties)"
 got="$(sha256sum android/gradle/wrapper/gradle-wrapper.jar | cut -d' ' -f1)"
 [[ "$got" =~ ^[0-9a-f]{64}$ ]] || exit 18
@@ -390,7 +390,7 @@ if [[ -n "$m" ]]; then m="is the published wrapper jar of Gradle ${m}"; else m="
 echo "gradle-wrapper.jar sha256 ${got} ${m} (gradle-wrapper.properties: ${wv:-unknown})" | tee /w/out/wrapper.txt
 cp /w/ctx/dotenv .env.production || exit 18
 echo "  .env.production keys: $(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' .env.production | paste -sd' ' -)"
-# A missing key fails the bundle (react-native-dotenv, allowUndefined: false): bad input, not the source.
+# A missing key fails the bundle (allowUndefined: false): bad input, not the source.
 python3 -I - <<'PY' || exit 19
 import pathlib, re, sys
 need = set()
@@ -403,19 +403,20 @@ PY
 echo "=== Toolchain: node $(node --version), npm $(npm --version), $(java -version 2>&1 | head -1)"
 step() { local n="$1" l="$2"; shift 2; echo "=== $* === $(date)"; "$@" > "$l" 2>&1 || { echo "step exit $?" >> "$l"; tail -n 40 "$l"; exit "$n"; }; tail -n 2 "$l"; }
 step 13 /w/out/npm-ci.log npm ci
-# C11 inventory: binaries committed in the repo and in Peach2Peach's own npm git dependencies (Android only).
+# C11 inventory: binaries committed or in Peach2Peach's own npm git dependencies (Android).
 { git ls-files -z -- '*.so' '*.a' '*.aar' '*.jar' '*.wasm' | grep -zv '^android/gradle/wrapper/gradle-wrapper\.jar$' | xargs -0 -r sha256sum
   python3 -I -c 'import json; [print(k) for k, v in json.load(open("package-lock.json"))["packages"].items() if "github.com/Peach2Peach/" in v.get("resolved", "")]' \
     | while IFS= read -r d; do [[ ! -d "$d" ]] || find "$d" -type f \( -name '*.so' -o -name '*.a' -o -name '*.aar' -o -name '*.jar' -o -name '*.wasm' \) ! -path '*/ios/*'; done \
     | sort | tr '\n' '\0' | xargs -0 -r sha256sum; } > /w/out/c11.txt || exit 18
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties
-# Throwaway release key through upstream's own MYAPP_RELEASE_* properties; Crashlytics uploads stay off.
+# Throwaway release key via upstream's MYAPP_RELEASE_* properties; Crashlytics uploads off.
 keytool -genkeypair -keystore /tmp/h/ws.keystore -storetype PKCS12 -alias ws -storepass wsverify -keypass wsverify \
   -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=WalletScrutiny" >/dev/null 2>&1 || exit 18
 echo 'gradle.beforeProject { p -> p.tasks.configureEach { t -> if (t.name.startsWith("uploadCrashlytics")) t.enabled = false } }' > /tmp/h/init.gradle
 cd android || exit 18
-export NODE_ENV=production
-step 15 /w/out/gradle-build.log ./gradlew --no-daemon -I /tmp/h/init.gradle "$TASK" -PMYAPP_RELEASE_STORE_FILE=/tmp/h/ws.keystore \
+# Upstream's 2 GB heap runs out when packaging on many cores; the task then hangs.
+export NODE_ENV=production JAVA_TOOL_OPTIONS=-Djava.util.concurrent.ForkJoinPool.common.parallelism=8
+step 15 /w/out/gradle-build.log ./gradlew --no-daemon -I /tmp/h/init.gradle "$TASK" -Dorg.gradle.jvmargs=-Xmx4g -PMYAPP_RELEASE_STORE_FILE=/tmp/h/ws.keystore \
   -PMYAPP_RELEASE_STORE_PASSWORD=wsverify -PMYAPP_RELEASE_KEY_ALIAS=ws -PMYAPP_RELEASE_KEY_PASSWORD=wsverify
 if [[ "$TASK" == bundleProdRelease ]]; then cp app/build/outputs/bundle/prodRelease/app-prod-release.aab /w/out/app-release.aab || exit 17
 else mkdir -p /w/out/apk && cp app/build/outputs/apk/prod/release/app-prod-*-release.apk /w/out/apk/ || exit 17; fi
@@ -441,7 +442,7 @@ ftbfs() {
   ws_write_yaml ftbfs "${APP_ID} ${VNAME} (versionCode ${VCODE}) at ${COMMIT:-unknown} (${REV_SOURCE}): $1 Official ${MAIN} SHA-256 ${APP_HASH}." "${HASHES[@]}"
   exit 1
 }
-# ftbfs only on a specific diagnostic; network, killed and unknown are no verdict.
+# ftbfs only on a specific diagnostic; network, killed, unknown: no verdict.
 NET_RE='^step exit (12[6-9]|1[3-9][0-9]|2[0-9][0-9])|^Killed|SIGKILL|exit (code|value) 137|heap out of memory|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|socket hang up|getaddrinfo|RequestError:|Request failed with status|([Ss]tatus|[Rr]esponse) [Cc]ode:? [45][0-9][0-9]|fetch failed|HTTP(/[0-9.]+)?( error)? [45][0-9][0-9]|Could not resolve host|unable to access|Could not read from remote|Connection (timed out|reset|refused)|TLS (connection|handshake)|ENOSPC|ENOMEM|No space left|EMFILE|is not defined in \.env'
 fail_kind() {
   local hit
@@ -454,7 +455,7 @@ fail_kind() {
   else echo unknown; fi
 }
 
-ws_section "BUILD (clone, npm ci, NODE_ENV=production gradlew ${TASK}; 60-120 min)"
+ws_section "BUILD (clone, npm ci, NODE_ENV=production gradlew ${TASK})"
 rc=0
 bxlog build "${W}/build.log" "${MEM_ARGS[@]}" -e "GRADLE_USER_HOME=${GRADLE_HOME}" -e "TASK=${TASK}" \
   -e "REPO_URL=${REPO_URL}" -e "SRC=${SRC_ROOT}" -e "VNAME=${VNAME}" -e "VCODE=${VCODE}" -e "REV=${REV_ARG}" \
@@ -533,7 +534,7 @@ set -uo pipefail
 o="/w/official/$1"; b="/w/$2"; tag="$3"; C=/w/cmp
 BT="$ANDROID_HOME/build-tools/36.0.0"; AAPT2="$BT/aapt2"; APKTOOL="java -jar /opt/apktool.jar"
 rm -rf /tmp/o /tmp/b; mkdir -p /tmp/o /tmp/b
-# unzip exit 1 is a warning only; anything above is no verdict.
+# unzip exit 1 is a warning; above that is no verdict.
 unzip -q -o "$o" -d /tmp/o; [[ $? -le 1 ]] || exit 3
 unzip -q -o "$b" -d /tmp/b; [[ $? -le 1 ]] || exit 3
 chmod -R u+rwX /tmp/o /tmp/b || exit 3
