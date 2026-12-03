@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# peachandroid-v0.3.1_build.sh - Peach Bitcoin (Android) reproducible build verification
-# Version:          v0.3.1
+# peachandroid-v0.3.2_build.sh - Peach Bitcoin (Android) reproducible build verification
+# Version:          v0.3.2
 # Last modified by: Claude Opus 5.5 for Danny Garcia
 # Last modified on: 2026-12-03
 # Organization:     WalletScrutiny.com
@@ -25,8 +25,8 @@
 #   download failures and killed steps give no verdict and no YAML (#1036).
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_NAME="peachandroid-v0.3.1_build.sh"
-SCRIPT_VERSION="v0.3.1"
+SCRIPT_NAME="peachandroid-v0.3.2_build.sh"
+SCRIPT_VERSION="v0.3.2"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -200,7 +200,7 @@ bx() {
   local n="peach-${WS_RUN_ID}-$1"; local -a o=(); shift
   while [[ $# -gt 0 && "$1" != -- ]]; do o+=("$1"); shift; done; shift
   # shellcheck disable=SC2046
-  ws_ctr run --rm --name "$n" $(ws_user_flags) -e HOME=/tmp/h "${o[@]}" "$IMG" "$@"
+  ws_ctr run --rm --name "$n" $(ws_user_flags) -e HOME=/tmp/h -w /tmp/h "${o[@]}" "$IMG" "$@"
 }
 # bxlog STAGE LOG [run options] -- CMD...: bx in the background, to the terminal and LOG; 90 if LOG unwritten.
 bxlog() {
@@ -365,8 +365,8 @@ git submodule update -q --init --recursive || exit 10
 git rev-parse HEAD > /w/out/commit.txt
 if [[ "$n" -eq 1 ]]; then
   ty="$(git cat-file -t "refs/tags/$t")"; tc="$(git rev-parse "$t^{commit}")"; tn="${t#v}"; tn="${tn%%[-(]*}"
-  sg=unsigned; git cat-file -p "refs/tags/$t" 2>/dev/null | grep -q 'BEGIN PGP SIGNATURE\|BEGIN SSH SIGNATURE' && sg="signature present, not verified"
-  echo "Tag $t: $([[ $ty == tag ]] && echo annotated || echo lightweight), ${sg}, commit ${tc:0:10}$([[ "$tc" == "$c" ]] && echo ', the built commit' || echo ', NOT the built commit')$([[ "$tn" == "$VNAME" ]] || echo "; its name says ${tn}, the APK ${VNAME}")" > /w/out/tag.txt
+  sg=unsigned; git cat-file -p "refs/tags/$t" 2>/dev/null | grep -q 'BEGIN \(PGP\|SSH\) SIGNATURE' && sg="signature present, not verified"
+  echo "Tag $t: $([[ $ty == tag ]] && echo annotated, || echo lightweight, commit) ${sg}, commit ${tc:0:10}$([[ "$tc" == "$c" ]] && echo ', the built commit' || echo ', NOT the built commit')$([[ "$tn" == "$VNAME" ]] || echo "; its name says ${tn}, the APK ${VNAME}")" > /w/out/tag.txt
 else echo "Tags for build ${VCODE}: ${n}" > /w/out/tag.txt; fi
 echo "=== Revision under build: $(git log -1 --format='%H %ci %s' | cut -c1-120)"
 gv="$(sed -n 's/^ *versionName "\(.*\)"/\1/p' android/app/build.gradle | head -1)"
