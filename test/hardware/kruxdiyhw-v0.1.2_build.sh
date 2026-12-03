@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# kruxdiyhw-v0.1.0_build.sh - Krux (kruxdiyhw) K210 firmware reproducible build verification
-# Version:          v0.1.0
+# kruxdiyhw-v0.1.2_build.sh - Krux (kruxdiyhw) K210 firmware reproducible build verification
+# Version:          v0.1.2
 # Last modified by: Claude Opus 5.5 for Danny Garcia
 # Last modified on: 2026-12-03
 # Organization:     WalletScrutiny.com
@@ -8,13 +8,14 @@
 # Project:          https://github.com/selfcustody/krux
 # Disclaimer: provided as-is, without warranty, for reproducible-build verification only. Review before
 #   running. This is not a security audit. It never touches a hardware device.
-# Usage: kruxdiyhw-v0.1.0_build.sh --version VERSION [--type DEVICE|all] [--binary PATH] [--arch ARCH]
+# Usage: kruxdiyhw-v0.1.2_build.sh --version VERSION [--type DEVICE|all] [--binary PATH] [--arch ARCH]
 # Steps: download the official krux-vVERSION.zip (or use --binary), check it against the release's published
 #   checksum and the project's signature (key pinned below), clone the release tag with its submodules, build
 #   the tag's own Dockerfile once per device, copy out firmware.bin and kboot.kfpkg as upstream's `krux build`
 #   does, and compare them byte for byte with the files in the zip. With --type all every device in the zip is
 #   built, and every other file in the zip must be accounted for:
-#     firmware.bin.sig  signature, checked with the pinned project key (cannot be rebuilt)
+#     firmware.bin.sig  signature, checked with the pinned project key (cannot be rebuilt); a bad one gives
+#                       no verdict, like a failed release checksum or signature
 #     ktool-*           flashing tools for a computer, developer prebuilts: must equal the checksum pinned in
 #                       the tag's own `krux` script; not rebuilt from source
 #     CHANGELOG.md      text, compared with the tag's file; reported, never counted
@@ -26,10 +27,12 @@
 # Library ws-rb-core (#1023). No verdict (no YAML, exit 1) for anything that is not the source's fault:
 #   network, registry, runtime, host, the toolchain stage, or a device build without a compiler or linker
 #   diagnostic (#1036). ftbfs only for such a diagnostic in a device build.
+# A run for one device reports that device's firmware.bin and kboot.kfpkg as its official files, not the zip.
+# A run on given loose files counts only those files; the other file of the device is shown, not counted.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_NAME="kruxdiyhw-v0.1.0_build.sh"
-SCRIPT_VERSION="v0.1.0"
+SCRIPT_NAME="kruxdiyhw-v0.1.2_build.sh"
+SCRIPT_VERSION="v0.1.2"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -87,7 +90,7 @@ SDK_LIBS=firmware/MaixPy/components/kendryte_sdk/libs
 
 usage() {
   cat <<'USAGE'
-kruxdiyhw-v0.1.0_build.sh - verify Krux firmware for Kendryte K210 devices
+kruxdiyhw-v0.1.2_build.sh - verify Krux firmware for Kendryte K210 devices
 
   --version   Required. Krux release, e.g. 26.11.0
   --type      Device to verify: m5stickv, amigo, dock, yahboom, cube, wonder_mv, tzt, embed_fire,
@@ -97,7 +100,7 @@ kruxdiyhw-v0.1.0_build.sh - verify Krux firmware for Kendryte K210 devices
               which is then downloaded to identify their device. Without it the zip is downloaded
   --arch      Accepted for ABS compatibility; all devices are Kendryte K210 (riscv64)
 
-Example: kruxdiyhw-v0.1.0_build.sh --version 26.11.0
+Example: kruxdiyhw-v0.1.2_build.sh --version 26.11.0
 USAGE
 }
 
@@ -145,7 +148,7 @@ mkdir "$OFF" "$BUILT"
 # ---- Tools container ----------------------------------------------------------
 # tools SCRIPT ARGS...: sh in the tools image with the workspace at /w. Files end up owned by the caller:
 # rootless podman maps the container's root to the caller; docker runs as the caller's uid.
-TOOLS_FLAGS=(--rm -e HOME=/tmp -v "$W:/w" -w /w --entrypoint sh)
+TOOLS_FLAGS=(--rm -e HOME=/tmp -e GIT_TERMINAL_PROMPT=0 -v "$W:/w" -w /w --entrypoint sh)
 [[ "$WS_ENGINE" == podman ]] || TOOLS_FLAGS+=(--user "$(id -u):$(id -g)")
 tools() { local s="$1"; shift; ws_ctr run "${TOOLS_FLAGS[@]}" "$TOOLS_IMAGE" -c "$s" sh "$@" < /dev/null; }
 
@@ -172,21 +175,19 @@ fetch() {
 
 # ---- Official release ---------------------------------------------------------
 ws_section "Official release"
-LOOSE=()
-BIN_ZIP=""
+LOOSE=() ZIPS=() BIN_ZIP=""
+# Release zip, or a loose firmware.bin / kboot.kfpkg (which is a zip too, but under 2 MB).
+is_release_zip() { [[ "$(head -c2 "$1" | tr -d '\0')" == PK && "$1" != *.kfpkg && "$(wc -c < "$1")" -gt 10000000 ]]; }
 if [[ -f "$BINARY" ]]; then
-  if [[ "$(head -c2 "$BINARY")" == PK && "$BINARY" != *.kfpkg && "$(wc -c < "$BINARY")" -gt 10000000 ]]; then
-    BIN_ZIP="$BINARY"
-  else
-    LOOSE=("$BINARY")
-  fi
+  if is_release_zip "$BINARY"; then BIN_ZIP="$BINARY"; else LOOSE=("$BINARY"); fi
+  [[ "$(wc -c < "$BINARY")" -ge 100000 ]] || ws_invalid "--binary ${BINARY##*/} is too small to be the release zip, firmware.bin or kboot.kfpkg"
 elif [[ -d "$BINARY" ]]; then
   while IFS= read -r f; do
-    if [[ "$(head -c2 "$f")" == PK && "$f" != *.kfpkg && "$(wc -c < "$f")" -gt 10000000 ]]; then BIN_ZIP="$f"
-    else LOOSE+=("$f"); fi
-  done < <(find "$BINARY" -maxdepth 1 -type f -size +100k | sort)
-  [[ -n "$BIN_ZIP" || ${#LOOSE[@]} -gt 0 ]] || ws_invalid "no firmware files in directory $BINARY"
-  [[ -z "$BIN_ZIP" ]] || LOOSE=()
+    if is_release_zip "$f"; then ZIPS+=("$f"); else LOOSE+=("$f"); fi
+  done < <(find "$BINARY" -maxdepth 1 -type f -size +97k ! -name 'ktool-*' | sort)
+  [[ ${#ZIPS[@]} -gt 0 || ${#LOOSE[@]} -gt 0 ]] || ws_invalid "no firmware files in directory $BINARY"
+  [[ ${#ZIPS[@]} -le 1 ]] || ws_invalid "more than one release zip in directory $BINARY"
+  if [[ ${#ZIPS[@]} == 1 ]]; then BIN_ZIP="${ZIPS[0]}"; LOOSE=(); fi
 fi
 if [[ -n "$BIN_ZIP" ]]; then
   cp "$BIN_ZIP" "$ZIP"
@@ -206,23 +207,16 @@ if fetch "${RELEASES}/${TAG}/SHA256SUMS" SHA256SUMS; then
 elif fetch "${RELEASES}/${TAG}/${REL}.zip.sha256.txt" "${REL}.zip.sha256.txt"; then
   SUMS="${REL}.zip.sha256.txt" SIGNED="${REL}.zip" SIG="${REL}.zip.sig"
 fi
-CHECKSUM_STATUS="none published"
-if [[ -n "$SUMS" ]]; then
-  WANT="$(grep -m1 -F "${REL}.zip" "${W}/${SUMS}" | awk '{print $1}' || true)"
-  [[ -n "$WANT" ]] || WANT="$(awk 'NR==1{print $1}' "${W}/${SUMS}")"
-  [[ "$WANT" =~ ^[0-9a-f]{64}$ ]] || ws_no_verdict "no sha256 for ${REL}.zip in the published ${SUMS}"
-  [[ "$WANT" == "$ZIP_SHA" ]] || ws_no_verdict "${REL}.zip is ${ZIP_SHA}, but the published ${SUMS} says ${WANT}"
-  CHECKSUM_STATUS="matches the published ${SUMS}"
-fi
+[[ -n "$SUMS" ]] || ws_no_verdict "release ${TAG} publishes neither SHA256SUMS nor ${REL}.zip.sha256.txt"
+WANT="$(awk -v n="${REL}.zip" '{f=$2; sub(/^\*/, "", f)} f == n {print $1}' "${W}/${SUMS}")"
+[[ "$WANT" =~ ^[0-9a-f]{64}$ ]] || ws_no_verdict "no single sha256 for ${REL}.zip in the published ${SUMS}"
+[[ "$WANT" == "$ZIP_SHA" ]] || ws_no_verdict "${REL}.zip is ${ZIP_SHA}, but the published ${SUMS} says ${WANT}"
+CHECKSUM_STATUS="matches the published ${SUMS}"
 { echo "-----BEGIN PUBLIC KEY-----"; fold -w64 <<< "$KRUX_PUBKEY"; echo "-----END PUBLIC KEY-----"; } > "${W}/krux_pubkey.pem"
-SIG_STATUS="no signature published"
-if [[ -n "$SIG" ]] && fetch "${RELEASES}/${TAG}/${SIG}" "$SIG"; then
-  if tools 'openssl dgst -sha256 -verify krux_pubkey.pem -signature "$1" "$2" > /dev/null 2>&1' "$SIG" "$SIGNED"; then
-    SIG_STATUS="${SIG}: good signature by the Krux key over ${SIGNED}"
-  else
-    ws_no_verdict "${SIG} is not a valid signature by the pinned Krux key over ${SIGNED}"
-  fi
-fi
+fetch "${RELEASES}/${TAG}/${SIG}" "$SIG" || ws_no_verdict "release ${TAG} publishes no ${SIG}"
+tools 'openssl dgst -sha256 -verify krux_pubkey.pem -signature "$1" "$2" > /dev/null 2>&1' "$SIG" "$SIGNED" \
+  || ws_no_verdict "${SIG} could not be verified with the pinned Krux key over ${SIGNED}"
+SIG_STATUS="${SIG}: good signature by the Krux key over ${SIGNED}"
 echo "Checksum:  $CHECKSUM_STATUS"
 echo "Signature: $SIG_STATUS"
 
@@ -237,18 +231,21 @@ done
 echo "Devices in the zip: ${ZIP_DEVICES[*]}"
 
 # ---- Devices to build ---------------------------------------------------------
-DEVICES=()
+DEVICES=() GIVEN=""   # GIVEN: " device/file " of each given loose file
 if [[ ${#LOOSE[@]} -gt 0 ]]; then
   for f in "${LOOSE[@]}"; do
-    s="$(ws_sha256 "$f")" hit=""
+    s="$(ws_sha256 "$f")" hits=()
     for d in "${ZIP_DEVICES[@]}"; do
       for n in firmware.bin kboot.kfpkg; do
-        [[ "$(ws_sha256 "${OFF}/${REL}/${d}/${n}")" != "$s" ]] || hit="$d $n"
+        [[ "$(ws_sha256 "${OFF}/${REL}/${d}/${n}")" != "$s" ]] || hits+=("$d $n")
       done
     done
-    [[ -n "$hit" ]] || ws_no_verdict "${f##*/} (${s}) is not a firmware file of the published ${REL}.zip"
-    echo "${f##*/} is ${hit}"
-    [[ " ${DEVICES[*]} " == *" ${hit%% *} "* ]] || DEVICES+=("${hit%% *}")
+    [[ ${#hits[@]} -gt 0 ]] || ws_no_verdict "${f##*/} (${s}) is not a firmware file of the published ${REL}.zip"
+    for hit in "${hits[@]}"; do
+      echo "${f##*/} is ${hit}"
+      GIVEN+=" ${hit/ //} "
+      [[ " ${DEVICES[*]} " == *" ${hit%% *} "* ]] || DEVICES+=("${hit%% *}")
+    done
   done
   if [[ "$TYPE" != all && "${DEVICES[*]}" != "maixpy_${TYPE}" ]]; then
     ws_invalid "--type ${TYPE}, but the given files are for: ${DEVICES[*]}"
@@ -266,6 +263,11 @@ if [[ ${#LOOSE[@]} -gt 0 ]]; then
   APP_HASH_OF="the given file ${LOOSE[0]##*/}"
   YAML_HASHES=()
   for f in "${LOOSE[@]}"; do YAML_HASHES+=("$(ws_sha256 "$f")"); done
+elif [[ "$WHOLE_ZIP" == 0 ]]; then
+  # One device: its two files are what this run verifies, not the whole zip.
+  APP_HASH="$(ws_sha256 "${OFF}/${REL}/${DEVICES[0]}/firmware.bin")"
+  APP_HASH_OF="${DEVICES[0]}/firmware.bin inside ${REL}.zip"
+  YAML_HASHES=("$APP_HASH" "$(ws_sha256 "${OFF}/${REL}/${DEVICES[0]}/kboot.kfpkg")")
 else
   YAML_HASHES=("$ZIP_SHA")
   APP_HASH="$ZIP_SHA"
@@ -284,7 +286,8 @@ SRC_INFO="$(tools '
   git submodule --quiet update --init --recursive --depth 1 ||
     git submodule --quiet update --init --recursive || exit 12
   printf "%s %s " "$(git rev-parse HEAD)" "$(git cat-file -t "refs/tags/$2")"
-  if git cat-file commit HEAD | grep -q "^gpgsig"; then echo signed; else echo unsigned; fi
+  if git cat-file commit HEAD | grep -q "^gpgsig"; then printf "signed "; else printf "unsigned "; fi
+  if git cat-file -p "refs/tags/$2" | grep -q "BEGIN PGP SIGNATURE\|BEGIN SSH SIGNATURE" && [ "$(git cat-file -t "refs/tags/$2")" = tag ]; then echo signed; else echo unsigned; fi
 ' "$REPO" "$TAG")" || rc=$?
 case "$rc" in
   0) ;;
@@ -292,7 +295,7 @@ case "$rc" in
   12) ws_no_verdict "could not fetch the submodules of ${TAG}" ;;
   *) ws_no_verdict "could not clone ${REPO} at ${TAG} (exit $rc)" ;;
 esac
-read -r COMMIT TAG_OBJ COMMIT_SIG <<< "$SRC_INFO"
+read -r COMMIT TAG_OBJ COMMIT_SIG TAG_SIG <<< "$SRC_INFO"
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || ws_no_verdict "could not read the commit of ${TAG}"
 case "$TAG_OBJ" in tag) TAG_TYPE=annotated ;; *) TAG_TYPE=lightweight ;; esac
 echo "${TAG} (${TAG_TYPE} tag) = ${COMMIT}"
@@ -340,7 +343,7 @@ failure_kind() {
   local hit
   hit="$(grep -m1 -E 'Could not resolve|Temporary failure|[Cc]onnection (refused|reset|timed out)|[Rr]ead ?timed ?out|Network is unreachable|unable to access|early EOF|RPC failed|Failed to fetch|HTTP [Ee]rror [45]|status code[: ]+[45][0-9][0-9]|ERROR [45][0-9][0-9]|SSLError|NewConnectionError|ConnectionError|No matching distribution|Could not find a version|toomanyrequests|rate limit|No space left|[Cc]annot allocate memory|Killed|signal terminated program' "$1" || true)"
   if [[ -n "$hit" ]]; then echo "infra: ${hit:0:160}"; return 0; fi
-  hit="$(grep -m1 -E '\.(c|cc|cpp|h|hpp|S):[0-9]+(:[0-9]+)?: (fatal )?error:|undefined reference to|region .* overflowed|SyntaxError:' "$1" || true)"
+  hit="$(grep -m1 -E '\.(c|cc|cpp|h|hpp|S):[0-9]+(:[0-9]+)?: (fatal )?error:|undefined reference to|region .* overflowed' "$1" || true)"
   if [[ -n "$hit" ]]; then echo "source: ${hit:0:160}"; return 0; fi
   echo unknown
 }
@@ -351,8 +354,8 @@ mkdir "${W}/empty"
 run_build "${W}/build_base.log" --no-cache -f "${W}/Dockerfile.base" -t "$BASE_IMG" "${W}/empty"
 [[ "$BUILD_RC" == 0 ]] || ws_no_verdict "the toolchain stage failed (exit ${BUILD_RC}); it holds no Krux code. See ${W}/build_base.log"
 
-declare -A FW_OFF=() FW_BLT=() KF_OFF=() KF_BLT=() DEV_FTBFS=()
-MATCHED=0 DIFFERENT=0 FTBFS=()
+declare -A FW_OFF=() FW_BLT=() KF_OFF=() KF_BLT=() DEV_FTBFS=() LINKED=()
+MATCHED=0 DIFFERENT=0 FTBFS=() DIFF_HASHES=()
 for dev in "${DEVICES[@]}"; do
   ws_section "Device ${dev}"
   img="localhost/ws-krux-${dev}:${RUN_TAG}" ctr="ws-krux-${dev}-${RUN_TAG}"
@@ -371,33 +374,47 @@ for dev in "${DEVICES[@]}"; do
   for n in firmware.bin kboot.kfpkg; do
     ws_ctr cp "${ctr}:${OUT_DIR}/${n}" "${BUILT}/${dev}/${n}" || ws_no_verdict "no ${n} in the ${dev} image"
   done
+  LINKED[$dev]="$(ws_ctr run --rm --entrypoint sh "$img" -c 'grep -ohE "kendryte_sdk/libs/[A-Za-z0-9_]+\.a" /src/firmware/MaixPy/projects/"$1"/build/*.map | sort -u | tr "\n" " "' sh "$dev" 2>/dev/null < /dev/null || true)"
   ws_ctr rm -f "$ctr" > /dev/null || true
   ws_ctr rmi -f "$img" > /dev/null || true   # frees the space before the next device
   o="${OFF}/${REL}/${dev}" b="${BUILT}/${dev}"
   FW_OFF[$dev]="$(ws_sha256 "$o/firmware.bin")"; FW_BLT[$dev]="$(ws_sha256 "$b/firmware.bin")"
   KF_OFF[$dev]="$(ws_sha256 "$o/kboot.kfpkg")";  KF_BLT[$dev]="$(ws_sha256 "$b/kboot.kfpkg")"
   for n in firmware.bin kboot.kfpkg; do
-    if cmp -s "$o/$n" "$b/$n"; then
-      MATCHED=$((MATCHED + 1)); ws_ok "${dev}/${n} matches"
-    else
-      DIFFERENT=$((DIFFERENT + 1))
-      cmp -l "$o/$n" "$b/$n" > "${W}/diff_${dev}_${n}.txt" 2>&1 || true
-      echo "${dev}/${n} differs (official $(wc -c < "$o/$n") B, built $(wc -c < "$b/$n") B, $(wc -l < "${W}/diff_${dev}_${n}.txt") byte lines)" >> "$DIFF_FILE"
-      ws_warn "${dev}/${n} differs"
+    cmp_rc=0
+    cmp -s "$o/$n" "$b/$n" || cmp_rc=$?
+    if [[ -n "$GIVEN" && "$GIVEN" != *" ${dev}/${n} "* && "$cmp_rc" -le 1 ]]; then
+      ws_info "${dev}/${n} was not given: $([[ "$cmp_rc" == 0 ]] && echo matches || echo differs), not counted"
+      continue
     fi
+    case "$cmp_rc" in
+      0) MATCHED=$((MATCHED + 1)); ws_ok "${dev}/${n} matches" ;;
+      1) DIFFERENT=$((DIFFERENT + 1)); DIFF_HASHES+=("$(ws_sha256 "$o/$n")")
+         cmp -l "$o/$n" "$b/$n" > "${W}/diff_${dev}_${n}.txt" 2>&1 || true
+         echo "${dev}/${n} differs (official $(wc -c < "$o/$n") B, built $(wc -c < "$b/$n") B, $(wc -l < "${W}/diff_${dev}_${n}.txt") byte lines)" >> "$DIFF_FILE"
+         ws_warn "${dev}/${n} differs" ;;
+      *) ws_no_verdict "could not compare ${dev}/${n} (cmp exit ${cmp_rc})" ;;
+    esac
   done
 done
 
 # ---- Other files in the zip ----------------------------------------------------
 ws_section "Device signatures and other files in the zip"
-EXTRA=0 SIG_GOOD=0 SIG_BAD=0 KTOOL_OK=0 DOC_NOTE=""
+EXTRA=0 SIG_GOOD=0 KTOOL_OK=0 DOC_NOTE=""
 while IFS= read -r f; do
   case "$f" in
-    maixpy_*/firmware.bin|maixpy_*/kboot.kfpkg) continue ;;
-    maixpy_*/firmware.bin.sig)
-      if tools 'openssl dgst -sha256 -verify krux_pubkey.pem -signature "$1" "$2" > /dev/null 2>&1' \
-          "official/${REL}/${f}" "official/${REL}/${f%.sig}"; then SIG_GOOD=$((SIG_GOOD + 1))
-      else SIG_BAD=$((SIG_BAD + 1)); ws_warn "bad signature: $f"; fi ;;
+    maixpy_*/*)
+      d="${f%%/*}" n="${f#*/}"
+      if [[ " ${ZIP_DEVICES[*]} " != *" $d "* ]]; then n=unknown; fi
+      case "$n" in
+        firmware.bin|kboot.kfpkg) ;;
+        firmware.bin.sig)
+          tools 'openssl dgst -sha256 -verify krux_pubkey.pem -signature "$1" "$2" > /dev/null 2>&1' \
+            "official/${REL}/${f}" "official/${REL}/${d}/firmware.bin" \
+            || ws_no_verdict "${f} could not be verified with the pinned Krux key"
+          SIG_GOOD=$((SIG_GOOD + 1)) ;;
+        *) EXTRA=$((EXTRA + 1)); echo "$f: not produced by the build" >> "$DIFF_FILE" ;;
+      esac ;;
     ktool-*)
       want="$(grep -oE "[0-9a-f]{64}  ${f//./\\.}\"" "${SRC}/krux" | awk '{print $1}' | head -n1 || true)"
       got="$(ws_sha256 "${OFF}/${REL}/${f}")"
@@ -413,11 +430,13 @@ done < <(cd "${OFF}/${REL}" && find . -type f | sed 's#^\./##' | sort)
 while IFS= read -r f; do
   EXTRA=$((EXTRA + 1)); echo "${f}: outside ${REL}/" >> "$DIFF_FILE"
 done < <(cd "$OFF" && find . -mindepth 1 -maxdepth 1 ! -name "$REL")
-echo "firmware.bin.sig: ${SIG_GOOD} good, ${SIG_BAD} bad. CHANGELOG.md: ${DOC_NOTE:-none}. Unaccounted: ${EXTRA}"
+echo "firmware.bin.sig: ${SIG_GOOD} good. CHANGELOG.md: ${DOC_NOTE:-none}. Unaccounted: ${EXTRA}"
 # Files of the zip outside the chosen devices say nothing about a single-device run.
 [[ "$WHOLE_ZIP" == 1 ]] || EXTRA=0
 
 # ---- Verdict -------------------------------------------------------------------
+COMPARED="firmware.bin and kboot.kfpkg"
+[[ -z "$GIVEN" ]] || COMPARED="the given files only ($(tr -s " " <<< "$GIVEN" | sed "s/^ //; s/ $//"))"
 SCOPE="${#DEVICES[@]} device(s): ${DEVICES[*]}"
 if [[ ${#FTBFS[@]} -gt 0 ]]; then
   VERDICT=ftbfs
@@ -427,13 +446,22 @@ elif [[ "$DIFFERENT" == 0 && "$EXTRA" == 0 ]]; then
   DIFF_TEXT="(no differing files: ${MATCHED} of ${MATCHED} rebuilt files match)"
 else
   VERDICT=not_reproducible
+  # Files that match must not be listed under a negative verdict.
+  if [[ "$WHOLE_ZIP" == 0 ]]; then
+    APP_HASH="${DIFF_HASHES[0]}" APP_HASH_OF="the first differing file"
+    YAML_HASHES=("${DIFF_HASHES[@]}")
+  fi
+  # Fewer devices than the zip: only their lines count, so only they are shown.
+  if [[ "$WHOLE_ZIP" == 0 ]]; then
+    grep '^maixpy_[a-z0-9_]*/[a-z.]* differs' "$DIFF_FILE" > "${W}/diff_devices.txt"
+    DIFF_FILE="${W}/diff_devices.txt"
+  fi
   DIFF_TEXT="$(ws_diff_preview "$DIFF_FILE")"
-  [[ "$WHOLE_ZIP" == 1 ]] || DIFF_TEXT="$(grep '^maixpy_' "$DIFF_FILE" | head -n 5)"
 fi
-NOTES="Krux ${VERSION} built from ${COMMIT} (tag ${TAG}, ${TAG_TYPE}) with the tag's own Dockerfile. Compared: firmware.bin and kboot.kfpkg, ${SCOPE}.
+NOTES="Krux ${VERSION} built from ${COMMIT} (tag ${TAG}, ${TAG_TYPE}) with the tag's own Dockerfile. Compared: ${COMPARED}, ${SCOPE}.
 Rebuilt files matching: ${MATCHED}; differing: ${DIFFERENT}; other unaccounted files in the zip: ${EXTRA}.
 Official ${REL}.zip ${ZIP_SHA}: ${CHECKSUM_STATUS}; ${SIG_STATUS}.
-Not rebuilt: ktool-* computer flashing tools (checksum pinned in the tag: ${KTOOL_OK} match), committed library lib_sipeed_kpu.a and Kboot config.bin, the zip archive itself."
+Not rebuilt: ktool-* computer flashing tools (checksum pinned in the tag: ${KTOOL_OK} match), the committed Kendryte SDK libraries (lib_sipeed_kpu.a) and Kboot config.bin, the zip archive itself."
 if [[ ${#FTBFS[@]} -gt 0 ]]; then
   for d in "${FTBFS[@]}"; do NOTES+=$'\n'"${d}: ${DEV_FTBFS[$d]}"; done
 fi
@@ -452,15 +480,16 @@ ws_section "Committed or prebuilt files, not rebuilt (C11)"
 for f in "${SDK_LIBS}/lib_sipeed_kpu.a" "${SDK_LIBS}/lib_sipeed_kpu_v4.a" "${SDK_LIBS}/libnncase.a" "${SDK_LIBS}/lib_mic.a" firmware/Kboot/build/config.bin; do
   [[ ! -f "${SRC}/$f" ]] || echo "$(ws_sha256 "${SRC}/$f")  $f"
 done
-echo "At v26.11.0 the device configurations select lib_sipeed_kpu.a only; config.bin goes into kboot.kfpkg."
+echo "config.bin goes into every kboot.kfpkg. SDK libraries named in each device's link map:"
+for d in "${DEVICES[@]}"; do echo "  ${d}: ${LINKED[$d]:-(no link map read)}"; done
 
 echo
 ws_results_block "$APP_ID" "N/A" "$VERSION" "N/A" "$VERDICT" "$APP_HASH" "$COMMIT" "$DIFF_TEXT"
 echo
 echo "----- Signatures -----"
-echo "Tag:          ${TAG}, ${TAG_TYPE}; commit ${COMMIT_SIG} (signature not checked against a key)"
+echo "Tag:          ${TAG}, ${TAG_TYPE}; tag object ${TAG_SIG}; commit ${COMMIT_SIG}; neither checked against a key"
 echo "Release:      ${SIG_STATUS}"
-echo "Device files: ${SIG_GOOD} firmware.bin.sig good, ${SIG_BAD} bad (pinned Krux key)"
+echo "Device files: ${SIG_GOOD} of ${#ZIP_DEVICES[@]} devices in the zip have a good firmware.bin.sig (pinned Krux key)"
 echo "----- Hashes -----"
 echo "appHash is the sha256 of ${APP_HASH_OF}, as published: use this one. The hashes per device above are the"
 echo "files inside ${REL}.zip and our builds of them."
