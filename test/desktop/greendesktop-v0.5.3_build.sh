@@ -1,55 +1,56 @@
 #!/usr/bin/env bash
-# greendesktop-v0.5.2_build.sh - Blockstream Green Desktop (green_qt) reproducible build verification
-# Version:          v0.5.2
-# Last modified by: Claude Opus 5.5 for Danny Garcia
-# Last modified on: 2026-12-03
+# greendesktop-v0.5.3_build.sh - Blockstream Green Desktop (green_qt) reproducible build verification
+# Version:          v0.5.3
+# Last modified by: Claude Fable 5.2 for Danny Garcia
+# Last modified on: 2026-12-04
 # Organization:     WalletScrutiny.com
 # App ID:           blockstreamgreen
 # Project:          https://github.com/Blockstream/green_qt
 # Disclaimer: provided as-is, without warranty, for reproducible-build verification only. Review before
 #   running. This is not a security audit.
-# Usage: greendesktop-v0.5.2_build.sh --version VERSION [--binary PATH] [--arch x86_64-linux-gnu] [--type appimage]
-# Steps: get the official Blockstream-x86_64.AppImage (download or --binary), verify SHA256SUMS.asc with
-#   Blockstream's key (fingerprint pinned below) and the AppImage's hash in it; clone the tag; build upstream's
-#   ci/linux-x86_64 image recipe at that tag (GDK, LWK, GLSDK, sentry, countly and the rest from source); build
-#   the app with upstream's tools/ci/build.sh; package with upstream's tools/appimage.sh; unpack both AppImages
-#   and compare every file, symlink, mode and type. Every difference is
-#   listed; the rules below say which ones can decide the verdict.
-# Changes to upstream's recipe, all mechanical: base image pinned by digest; Qt
-#   from the open Qt repository (aqtinstall) instead of the JWT-gated online installer, with the version and
-#   modules read from upstream's Dockerfile. qtshadertools is named explicitly (aqtinstall adds no transitive
-#   module). An extension package with its own build number (extensions.qtwebengine.6120.61400.*, 3.7.0) is
-#   fetched from its own repository folder, which aqtinstall does not know, and its published sha1 is checked.
-#   Ubuntu packages come from snapshot.ubuntu.com as of the author date of the commit that last changed
-#   LINUX_IMAGE (upstream's CI image digest) in ci/linux-x86_64.yml; upstream's own image may hold older layers.
-# GREENLIGHT_DEVELOPER_CERT/KEY and COUNTLY_APP_KEY_PROD are CI variables from 3.7.0 on. Their values are public in
-#   upstream's release_3.6.1 tree (commit and sha256 pinned). Each is used only if the official executable holds
-#   that same value (a check against a known value; nothing is read out of it). A value that does not match gets a
-#   fixed fake placeholder of the same length. The sentry DSN (a public client address) is still read from the
-#   official executable, as in earlier versions. The source is cloned under umask 0000, as GitLab's runner does,
-#   into /builds/blockstream/green/green_qt: GitLab's default folder for upstream's project path, which the
-#   official macOS crashpad_handler shows. The executable's debug sections hold that folder.
+# Steps: get the official Blockstream-x86_64.AppImage (download or --binary); verify SHA256SUMS.asc with
+#   Blockstream's key (fingerprint below) and the AppImage's hash in it; clone the tag; build upstream's
+#   ci/linux-x86_64 image recipe (GDK, LWK, GLSDK and the rest from source); build the app with
+#   upstream's tools/ci/build.sh; package with upstream's tools/appimage.sh; compare.
+# Verdict: reproducible only if our AppImage is the official file byte for byte (same sha256). If not, every
+#   difference is listed: files, symlinks, modes and types of the unpacked trees; per SquashFS entry the stored
+#   mode, owner, time (to the minute) and link target; the runtime stub without its MD5 field. The rules below
+#   say which lines can decide; the stub line never does. If the files differ and no line does, that decides
+#   only when no tool was substituted. The official AppImage is never run: our runtime file and unsquashfs
+#   read it, with no network.
+# Changes to upstream's recipe, all mechanical: base image pinned by digest; Qt from the open Qt repository
+#   (aqtinstall, its own dependency selection) instead of the JWT-gated online installer, version and modules
+#   read from upstream's Dockerfile, qtshadertools named explicitly; an extension package with its own build
+#   number (qtwebengine, 3.7.0) comes from its own repository folder, published sha1 checked. Ubuntu packages
+#   come from snapshot.ubuntu.com as of the author date of the commit that last changed LINUX_IMAGE (upstream's
+#   CI image digest) in ci/linux-x86_64.yml.
+# GREENLIGHT_DEVELOPER_CERT/KEY and COUNTLY_APP_KEY_PROD are CI variables from 3.7.0 on. Their values are public
+#   in upstream's release_3.6.1 tree (commit and sha256 pinned). Each is used only if the official executable
+#   holds that same value (nothing is read out of it); otherwise a fixed placeholder of the same length. The
+#   sentry DSN (a public client address) is read from the official executable. The source is cloned under
+#   umask 0000, as GitLab's runner does, into /builds/blockstream/green/green_qt: GitLab's default folder for
+#   upstream's project path, which the official macOS crashpad_handler shows; the debug sections hold it.
 # AppImage tools: upstream's pinned download script runs first; a stale pin (upstream pins rolling
 #   "continuous" assets) falls back to today's asset. Each tool is listed as matching or SUBSTITUTED. With a
 #   SUBSTITUTED tool the verdict never rests on what the tool may have changed: it needs a differing .text or
-#   .rodata section between the official file and our file from before packaging. Otherwise no verdict.
-# Build IDs: a file that differs from the official one only inside its Build ID never decides. The ID is the
+#   .rodata section between the official file and our file from before packaging, or a stored value of an
+#   entry created after the only substituted tool, linuxdeploy, had finished (a wrapper lists the entries
+#   present then). Otherwise no verdict. Stored values of Qt entries never decide.
+# Build IDs: a file that differs from the official one only inside its Build ID never decides: the ID is the
 #   linker's hash over its whole output, including parts that are not shipped (debug sections with the build
 #   folder, local symbol names). liblwk.so: one crate in it (age) compiles to one of two outputs by chance and
 #   only the ID shows it, so upstream's lwk step is repeated, unchanged, until the ID is the official file's
 #   (at most 10 times).
-# With placeholders the executable never counts for the verdict, and a clean result is no verdict. Qt files found
-#   on one side only never count: they may come from the Qt installer used here.
-# Not compared: SquashFS owners, times and layout, the AppImage runtime stub. Qt: the same named packages from
-#   the open repository, with aqtinstall's own dependency selection; not shown equal to upstream's CI image.
+# With placeholders the executable never counts. Qt files found on one side only never count: they may come
+#   from the Qt installer used here.
 # Library ws-rb-core (#1023). No verdict (no YAML, exit 1) for anything not shown to be the app source's
 #   fault: network, registry, runtime, host, dependency image, signature or checksum failure, packaging (#1036).
 #   ftbfs only when the app's own compile step failed with compiler diagnostics, all of them in files of the
 #   source tree, and no placeholder was used; a link, Qt or system header error may come from the image.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_NAME="greendesktop-v0.5.2_build.sh"
-SCRIPT_VERSION="v0.5.2"
+SCRIPT_NAME="greendesktop-v0.5.3_build.sh"
+SCRIPT_VERSION="v0.5.3"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -98,28 +99,27 @@ APP_ID="blockstreamgreen"
 REPO="https://github.com/Blockstream/green_qt.git"
 RELEASES="https://github.com/Blockstream/green_qt/releases/download"
 APPIMAGE="Blockstream-x86_64.AppImage"
-# docker.io/library/ubuntu:jammy, linux/amd64 manifest of 2026-11-14 (upstream: FROM ubuntu:jammy).
+# ubuntu:jammy, linux/amd64 manifest of 2026-11-14 (upstream: FROM ubuntu:jammy).
 BASE_IMAGE="docker.io/library/ubuntu@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9"
 # Blockstream's release-signing key (GreenAddress Team), full fingerprint.
 KEY_FPR="04BEBF2E35A2AF2FFDF1FA5DE7F054AA2E76E792"
 # AppImage runtime stub; appimagetool fetches it unchecked unless given --runtime-file. Asset of 2026-12-03.
-# Not part of the comparison (it is outside the squashfs payload).
 RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
 RUNTIME_SHA256="617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46"
 
-# Public values in upstream's release_3.6.1 tree (see the header); only their sha256 is kept here.
+# Public values in upstream's release_3.6.1 tree; only their sha256 is kept here.
 PUB_COMMIT="7e52ad81ffa4672a33eac605ef9956fa2dd97ba5"
 PUB_CERT_SHA256="92ba6ddcd7b42601a78a41c86768935a51e0724f0d15f76d668de28a0fc420fa"
 PUB_KEY_SHA256="68be92d715a04116953b7b74136a296c5462bcaf6d27ab9cf17c090cc583f7d5"
 PUB_COUNTLY_SHA256="bf2d2d6f2f30e0dc902bf1cd0503885c47bbfdac28b38155fece16d97c45172d"
 PUB_COUNTLY_DEV_SHA256="a256bacba815e1ac490ef2c4a981a75929359355e6e881baff61ce32ef2d65dc"
 
-# Upstream's $CI_PROJECT_DIR (see the header); the app is built there.
+# Upstream's $CI_PROJECT_DIR; the app is built there.
 CO="/builds/blockstream/green/green_qt"
 
 usage() {
   cat <<'USAGE'
-greendesktop-v0.5.2_build.sh - verify the Blockstream Green Desktop Linux AppImage
+greendesktop-v0.5.3_build.sh - verify the Blockstream Green Desktop Linux AppImage
 
   --version   Required. App version, e.g. 3.7.0 (source tag release_VERSION)
   --binary    Optional. The official Blockstream-x86_64.AppImage, or a directory holding it.
@@ -127,11 +127,11 @@ greendesktop-v0.5.2_build.sh - verify the Blockstream Green Desktop Linux AppIma
   --arch      x86_64-linux-gnu (default, the only one)
   --type      appimage (default, the only one)
 
-Example: greendesktop-v0.5.2_build.sh --version 3.7.0
+Example: greendesktop-v0.5.3_build.sh --version 3.7.0
 USAGE
 }
 
-# ---- Arguments ----------------------------------------------------------------
+# ---- Arguments ----
 VERSION="" BINARY="" TYPE="" ARCH=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -168,7 +168,7 @@ mkdir "$OUT"
 RUN_TAG="$(ws_sanitize "${VERSION}-${WS_RUN_ID}")"
 TOOLS_IMG="localhost/ws-greendesktop-tools:${RUN_TAG}" BUILD_IMG="localhost/ws-greendesktop:${RUN_TAG}"
 BUILD_CTR="ws-greendesktop-${RUN_TAG}"
-# Stage images of a failed or stopped build carry this run's label and are removed at the end.
+# Stage images of a failed build carry this run's label; they are removed at the end.
 ws_cleanup_hook() {
   local i
   [[ "$WS_KEEP" != 1 ]] || return 0
@@ -178,7 +178,7 @@ ws_cleanup_hook() {
   done
 }
 
-# ---- Tools image --------------------------------------------------------------
+# ---- Tools image ----
 ws_section "Tools image"
 ws_ctr pull "$BASE_IMAGE" > /dev/null || ws_no_verdict "could not pull $BASE_IMAGE"
 WS_CHOWN_IMAGE="$BASE_IMAGE"   # public image, kept
@@ -188,15 +188,26 @@ mkdir "$W/tools"
 cat > "$W/tools/Dockerfile" <<EOF
 FROM ${BASE_IMAGE}
 LABEL ws_run=${RUN_TAG}
-RUN apt-get update -qq && apt-get install -yqq --no-install-recommends git ca-certificates curl gnupg binutils && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -qq && apt-get install -yqq --no-install-recommends git ca-certificates curl gnupg binutils squashfs-tools && rm -rf /var/lib/apt/lists/*
 RUN mkdir -m 755 /key && cd /key && curl -fsSL --retry 3 -o key.asc 'https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x${KEY_FPR}' && chmod 644 key.asc
 EOF
 ws_track_image "$TOOLS_IMG"; WS_CHOWN_IMAGE="$BASE_IMAGE"
 ws_ctr build "${BUILD_FLAGS[@]}" -t "$TOOLS_IMG" "$W/tools" < /dev/null > "$W/build_tools.log" 2>&1 \
-  || ws_no_verdict "could not build the tools image (git, curl, gpg, readelf, signing key). See $W/build_tools.log"
+  || ws_no_verdict "could not build the tools image (git, curl, gpg, readelf, unsquashfs, signing key). See $W/build_tools.log"
 TOOLS_FLAGS=(--rm -e HOME=/tmp -e GIT_TERMINAL_PROMPT=0 -v "$W:/w" -w /w --entrypoint sh)
 [[ "$WS_ENGINE" == podman ]] || TOOLS_FLAGS+=(--user "$(id -u):$(id -g)")
 tools() { local s="$1"; shift; ws_ctr run "${TOOLS_FLAGS[@]}" "$TOOLS_IMG" -c "$s" sh "$@" < /dev/null; }
+# peek SCRIPT FILE: reads an AppImage in out/, no network, read-only mount. $off: where its SquashFS starts.
+PEEK_FLAGS=(--rm --network none -e HOME=/tmp -v "$OUT:/o:ro" -w /tmp --entrypoint sh)
+[[ "$WS_ENGINE" == podman ]] || PEEK_FLAGS+=(--user "$(id -u):$(id -g)")
+OFF_SH='f="/o/$1"; off="$(readelf -h "$f" | awk "/Start of section headers/ {o = \$5} /Size of section headers/ {s = \$5} /Number of section headers/ {n = \$5} END {print o + s * n}")"
+'
+peek() { local s="$1"; shift; ws_ctr run "${PEEK_FLAGS[@]}" "$TOOLS_IMG" -c "$OFF_SH$s" sh "$@" < /dev/null; }
+# Per entry: mode, owner, time, path, link target (sizes: see the file comparison); then the stub.
+LIST_SH='unsquashfs -UTC -lln -o "$off" "$f" | sed -E "s/^([^ ]+ +[^ ]+) +[0-9]+ /\1 /"
+  set -- $(readelf -SW "$f" | sed -n "s/^ *\[ *[0-9]*\] \.digest_md5 *PROGBITS *[0-9a-f]* *\([0-9a-f]*\) \([0-9a-f]*\) .*/\1 \2/p")
+  lo=$((0x${1:-0})) n=$((0x${2:-0}))
+  echo "runtime stub, $off bytes, without its MD5 field: $({ head -c "$lo" "$f"; tail -c +$((lo + n + 1)) "$f" | head -c $((off - lo - n)); } | sha256sum | cut -c1-64)"'
 
 # fetch URL FILE: 0 ok; 1 the server says it does not exist (404); anything else ends with no verdict.
 fetch() {
@@ -214,7 +225,7 @@ fetch() {
   esac
 }
 
-# ---- Official release ---------------------------------------------------------
+# ---- Official release ----
 ws_section "Official release"
 OFFICIAL="$OUT/official-${APPIMAGE}"
 if [[ -n "$BINARY" ]]; then
@@ -239,7 +250,7 @@ WANT="$(awk -v n="$APPIMAGE" '{f=$2; sub(/^\*/, "", f); sub(/^\.\//, "", f)} f =
 SIG_STATUS="SHA256SUMS.asc: good signature by ${KEY_FPR}; it lists this ${APPIMAGE}"
 echo "$SIG_STATUS"
 
-# ---- Source -------------------------------------------------------------------
+# ---- Source ----
 ws_section "Source"
 rc=0
 SRC_INFO="$(tools '
@@ -262,7 +273,7 @@ read -r COMMIT TAG_OBJ COMMIT_SIG TAG_SIG <<< "$SRC_INFO"
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || ws_no_verdict "could not read the commit of ${TAG}"
 case "$TAG_OBJ" in tag) TAG_TYPE=annotated ;; *) TAG_TYPE=lightweight ;; esac
 echo "${TAG} (${TAG_TYPE} tag) = ${COMMIT}"
-# Ubuntu packages as of the author date of the commit that last changed upstream's CI image digest.
+# Ubuntu packages as of the commit that last changed upstream's CI image digest (author date).
 SNAP="$(tools 'cd src && TZ=UTC git log -1 --date=format-local:%Y%m%dT%H%M%SZ --format=%ad -G"LINUX_IMAGE:" -- ci/linux-x86_64.yml')" || SNAP=""
 [[ "$SNAP" =~ ^20[0-9]{6}T[0-9]{6}Z$ ]] || ws_no_verdict "no commit in ${TAG} sets LINUX_IMAGE in ci/linux-x86_64.yml"
 echo "Ubuntu packages: snapshot.ubuntu.com/ubuntu/${SNAP}"
@@ -294,7 +305,7 @@ python3 -m venv /aqt-venv
 for e in ${ext[@]+"${ext[@]}"}; do
   IFS=. read -r _ name _ build _ <<< "$e"
   [[ "$build" =~ ^[0-9]+$ ]] || continue
-  # Same files the online installer takes for this id: Updates.xml names them, each has a .sha1 beside it.
+  # The files the online installer takes for this id: Updates.xml names them, each with a .sha1.
   u="https://download.qt.io/online/qtsdkrepository/linux_x64/extensions/${name}/${id}/${build}/x86_64"
   curl -fsSL --retry 3 -o /tmp/Updates.xml "$u/Updates.xml"
   /aqt-venv/bin/python - "$e" "/qt/$v/gcc_64" "@TargetDir@/$v/gcc_64" > /tmp/ext.txt <<'PY'
@@ -324,8 +335,7 @@ echo "${modules[*]} ${ext[*]:-}" > /qt-modules.txt
 QT_EOF
 cat > "$W/Dockerfile.tools" <<'TOOLS_EOF'
 RUN ./download-appimage-binaries.sh || ( \
-      echo "[WS] WARNING: upstream AppImage downloader failed (stale pin or network)" && \
-      echo "[WS] Falling back to current continuous assets; per-tool report in appimage-tools-report.txt" && \
+      echo "[WS] WARNING: upstream's AppImage downloader failed (stale pin or network); using today's assets" && \
       rm -f linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage appimagetool-x86_64.AppImage && \
       curl -fsSL -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage && \
       curl -fsSL -o linuxdeploy-plugin-qt-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage && \
@@ -343,6 +353,7 @@ RUN ./download-appimage-binaries.sh || ( \
       echo "${t}: ${state}; pinned ${pinned:-none}; used ${used}; ${ver:-version line unavailable}" >> /appimage-tools-report.txt; \
     done && cat /appimage-tools-report.txt
 # Runtime stub, checked here; a wrapper at the path tools/appimage.sh calls hands it to appimagetool.
+# linuxdeploy's wrapper runs the same file from the same folder, then lists the AppDir's entries.
 ARG APPIMAGE_RUNTIME_URL
 ARG APPIMAGE_RUNTIME_SHA256
 RUN curl -fsSL -o /appimage-runtime-x86_64 "${APPIMAGE_RUNTIME_URL}" && \
@@ -351,9 +362,11 @@ RUN curl -fsSL -o /appimage-runtime-x86_64 "${APPIMAGE_RUNTIME_URL}" && \
     echo "runtime-x86_64: ${state}; pinned ${APPIMAGE_RUNTIME_SHA256}; used ${used}" | tee -a /appimage-tools-report.txt && \
     mv /appimagetool-x86_64.AppImage /appimagetool-real-x86_64.AppImage && \
     printf '%s\n' '#!/bin/sh' 'exec env TARGET_APPIMAGE=/appimagetool-real-x86_64.AppImage /appimagetool-real-x86_64.AppImage --runtime-file /appimage-runtime-x86_64 "$@"' > /appimagetool-x86_64.AppImage && \
-    chmod +x /appimagetool-x86_64.AppImage
+    mv /linuxdeploy-x86_64.AppImage /linuxdeploy-real-x86_64.AppImage && \
+    printf '%s\n' '#!/bin/sh' 'cp /linuxdeploy-real-x86_64.AppImage ws-ld.AppImage && env TARGET_APPIMAGE=ws-ld.AppImage ./ws-ld.AppImage "$@"; r=$?' 'find . -path "./*.AppDir*" > /tmp/ws-after-linuxdeploy; exit $r' > /linuxdeploy-x86_64.AppImage && \
+    chmod +x /appimagetool-x86_64.AppImage /linuxdeploy-x86_64.AppImage /appimage-runtime-x86_64
 TOOLS_EOF
-# Upstream's lwk step, repeated unchanged until liblwk.so's Build ID is the official file's (see the header).
+# Upstream's lwk step, repeated unchanged until liblwk.so's Build ID is the official file's.
 cat > "$W/Dockerfile.lwk" <<'LWK_EOF'
 ARG WS_LWK_ID
 RUN . /root/.cargo/env && n=0 && \
@@ -363,7 +376,7 @@ RUN . /root/.cargo/env && n=0 && \
       [ -n "$WS_LWK_ID" ] && [ -n "$id" ] && [ "$id" != "$WS_LWK_ID" ] && [ "$n" -lt 10 ]; do :; done && \
     echo "$n" > /depends/ws-lwk-builds
 LWK_EOF
-# First lines of the base stage; the CA file is needed before ca-certificates is installed.
+# Base stage; the CA file is needed before ca-certificates is there.
 cat > "$W/Dockerfile.base" <<EOF
 FROM ${BASE_IMAGE} AS base0
 LABEL ws_run=${RUN_TAG}
@@ -372,23 +385,23 @@ RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapsho
 EOF
 cat > "$W/inner_build.sh" <<'INNER_EOF'
 #!/bin/bash
-# Runs inside the build image, no network. Input: GREEN_VERSION, EXPECTED_COMMIT, CO; /out holds the verified
-# official AppImage. Writes /out/STAGE (the step that is running) and, at the end, /out/RESULT.
+# Runs in the build image, no network. Writes /out/STAGE (the running step) and, at the end, /out/RESULT.
 set -euo pipefail
 OUT=/out
 APPIMAGE_NAME="Blockstream-x86_64.AppImage"
-export APPIMAGE_EXTRACT_AND_RUN=1
 stage() { echo "$1" > "$OUT/STAGE"; echo "[BUILD] $1"; }
 cd "$OUT"
 
 stage "official file"
 rm -rf official-extracted squashfs-root
-chmod +x "official-${APPIMAGE_NAME}"
-"./official-${APPIMAGE_NAME}" --appimage-extract >/dev/null
+# Our runtime file unpacks both; the official file is not run.
+unpack() { TARGET_APPIMAGE="$OUT/$1" /appimage-runtime-x86_64 --appimage-extract >/dev/null; }
+unpack "official-${APPIMAGE_NAME}"
+export APPIMAGE_EXTRACT_AND_RUN=1
 mv squashfs-root official-extracted
 bin_path="official-extracted/usr/bin/blockstream"
 [ -f "${bin_path}" ] || bin_path="$(find official-extracted -name blockstream -type f | head -1 || true)"
-# The sentry DSN is one folded constant in the executable (3.5.0+): key and project in one regex.
+# The sentry DSN is one folded constant in the executable (3.5.0+).
 SENTRY_DSN="$(strings "${bin_path}" | grep -oE 'https://[0-9a-zA-Z]+@sentry\.blockstream\.io/[0-9A-Za-z._-]+' | sort -u || true)"
 [ "$(printf '%s' "$SENTRY_DSN" | grep -c .)" = 1 ] || { echo "[BUILD] FAIL: no single sentry DSN in the official executable"; exit 1; }
 SENTRY_KEY="${SENTRY_DSN#https://}"; SENTRY_KEY="${SENTRY_KEY%%@*}"
@@ -396,7 +409,7 @@ SENTRY_PROJECT="${SENTRY_DSN##*/}"
 export SENTRY_KEY SENTRY_PROJECT
 
 stage "checkout"
-# --no-hardlinks: a plain local clone fails on overlayfs. CO is upstream's folder (see the header).
+# --no-hardlinks: a plain local clone fails on overlayfs. CO is upstream's folder.
 mkdir -p "${CO%/*}"
 git config --global --add safe.directory '*'
 # umask 0000: GitLab's runner clones so, which leaves 0666 on files linuxdeploy copies with their modes.
@@ -407,8 +420,8 @@ cd "$CO"
 # As upstream's job: Qt by its versioned path first, then the dependency prefix.
 export PATH="/qt/$(cat /qt-version.txt)/gcc_64/bin:${PREFIX}/bin:${PATH}" CMAKE_PREFIX_PATH="${PREFIX}:${CMAKE_PREFIX_PATH:-}"
 
-# CI variables (3.7.0+): the public release_3.6.1 value if the official executable holds it, else a placeholder.
-# Placeholders are hex of a hash chain, so Qt's resource compiler stores them uncompressed, like the real values.
+# CI variables (3.7.0+): the public release_3.6.1 value if the official executable holds it, else a placeholder
+# (hex of a hash chain, so Qt's resource compiler stores it uncompressed, like the real value).
 PLACEHOLDERS="" PUBLIC=""
 app="${OUT}/${bin_path}"
 public_value() { # NAME: prints the value from PUB_COMMIT, checked against its pinned sha256
@@ -444,13 +457,12 @@ for x in GREENLIGHT_DEVELOPER_CERT:3808 GREENLIGHT_DEVELOPER_KEY:328 COUNTLY_APP
   export "$n=$v"
 done
 echo "[BUILD] CI values from the public release_3.6.1 tree: ${PUBLIC:-none}; placeholders: ${PLACEHOLDERS:-none}"
-# Any other environment variable the ci preset reads is an input this script does not know.
+# Any other variable the ci preset reads is an unknown input.
 unknown="$(sed -n '/"name": "ci",/,/^    }/p' CMakePresets.json | grep -oE '\$env\{[A-Z_0-9]+\}' | sort -u | grep -vE '\{(GREEN_ENV|GREEN_BUILD_ID|CI_COMMIT_BRANCH|SENTRY_KEY|SENTRY_PROJECT|COUNTLY_APP_KEY_DEV|COUNTLY_APP_KEY_PROD|GREENLIGHT_DEVELOPER_CERT|GREENLIGHT_DEVELOPER_KEY)\}' | tr '\n' ' ' || true)"
 [ -z "$unknown" ] || { echo "[BUILD] FAIL: unknown build inputs in the ci preset: $unknown"; exit 1; }
 
-# As upstream CI: tracked files get the release commit's time, then tools/ci/build.sh (--preset ci,
-# --parallel 4; GREEN_ENV=Production for a release_* ref), then tools/appimage.sh. Upstream's ccache
-# settings are copied (its base directory makes paths relative); its cache content is not. ctest is left out.
+# As upstream CI: tracked files get the release commit's time, then tools/ci/build.sh (GREEN_ENV=Production
+# for a release_* ref), then tools/appimage.sh. Upstream's ccache settings are copied, its cache is not. No ctest.
 SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
 export SOURCE_DATE_EPOCH
 git ls-files -z | xargs -0 touch -d "@${SOURCE_DATE_EPOCH}"
@@ -468,27 +480,17 @@ mv build/blockstream .
 mkdir -p "${OUT}/pre-packaging"
 cp -p blockstream "${OUT}/pre-packaging/blockstream"
 tools/appimage.sh --plugin-qt "$CO"
+sed 's|^\./[^/]*|squashfs-root|' /tmp/ws-after-linuxdeploy > "$OUT/after-linuxdeploy.txt" || true
 cp "${APPIMAGE_NAME}" "${OUT}/built-${APPIMAGE_NAME}"
 
-# Unstripped sources of the bundled libraries (linuxdeploy works on copies; blockstream was kept above).
-stage "pre-packaging copies"
-[ -f build/crashpad_handler ] && cp -p build/crashpad_handler "${OUT}/pre-packaging/" || true
-for f in "${PREFIX}"/bin/crashpad_handler; do [ -f "$f" ] && cp -p "$f" "${OUT}/pre-packaging/" || true; done
-rm -rf /tmp/built-peek && mkdir -p /tmp/built-peek && (cd /tmp/built-peek && "${OUT}/built-${APPIMAGE_NAME}" --appimage-extract 'usr/lib/*' >/dev/null 2>&1 || true)
-for so in /tmp/built-peek/squashfs-root/usr/lib/*; do
-    [ -f "${so}" ] || continue
-    name="$(basename "${so}")"
-    for src in "${PREFIX}/lib/${name}" "/qt/$(cat /qt-version.txt)/gcc_64/lib/${name}" "/lib/x86_64-linux-gnu/${name}" "/usr/lib/x86_64-linux-gnu/${name}"; do
-        if [ -e "${src}" ]; then cp -pL "${src}" "${OUT}/pre-packaging/${name}"; break; fi
-    done
-done
-(cd "${OUT}/pre-packaging" && sha256sum -- * > SHA256SUMS && for f in *; do [ "$f" = SHA256SUMS ] && continue; printf '%s %s\n' "$f" "$(readelf -n "$f" 2>/dev/null | grep -oE 'Build ID: [0-9a-f]+' | cut -d' ' -f3)"; done > BUILD-IDS)
-echo "[BUILD] pre-packaging copies kept: $(ls "${OUT}/pre-packaging" | wc -l) files"
+# Unstripped from-source files.
+cp -pL "$PREFIX/bin/crashpad_handler" "$PREFIX/lib/liblwk.so" "$PREFIX/lib/libglsdk.so" "$OUT/pre-packaging/" 2>/dev/null || true
+(cd "$OUT/pre-packaging" && sha256sum -- * > SHA256SUMS)
 
 stage "comparison"
 cd "${OUT}"
 rm -rf built-extracted squashfs-root
-"./built-${APPIMAGE_NAME}" --appimage-extract >/dev/null
+unpack "built-${APPIMAGE_NAME}"
 mv squashfs-root built-extracted
 d=0
 LC_ALL=C diff -rq --no-dereference official-extracted built-extracted > diff-payload.txt 2> diff-errors.txt || d=$?
@@ -500,14 +502,14 @@ d=0
 diff meta-official.txt meta-built.txt > diff-metadata.txt || d=$?
 [ "$d" -le 1 ] || { echo "[BUILD] FAIL: diff exit $d"; exit 1; }
 grep -E '^[<>]' diff-metadata.txt > diff-metadata-lines.txt || true
-# Byte counts and Build IDs of differing regular files.
+# Differing regular files and their differing bytes.
 grep -oP '^Files \Kofficial-extracted/.*(?= and built-extracted/)' diff-payload.txt > differing.txt || true
 while IFS= read -r f; do
   g="built-extracted/${f#official-extracted/}"
-  echo "${f#official-extracted/}: official $(stat -c %s "$f") B $(sha256sum "$f" | cut -c1-64), built $(stat -c %s "$g") B $(sha256sum "$g" | cut -c1-64), differing bytes $( (cmp -l "$f" "$g" 2>/dev/null || true) | wc -l), Build ID $(readelf -n "$f" 2>/dev/null | grep -oE 'Build ID: [0-9a-f]+' | cut -d' ' -f3 || true) / $(readelf -n "$g" 2>/dev/null | grep -oE 'Build ID: [0-9a-f]+' | cut -d' ' -f3 || true)"
+  echo "${f#official-extracted/}: $(stat -c %s "$f") B / $(stat -c %s "$g") B, $( (cmp -l "$f" "$g" 2>/dev/null || true) | wc -l) differing bytes"
 done < differing.txt > diff-details.txt
-# Files that differ only inside their Build ID: same size, the note in the same place, and no byte differs
-# outside the ID itself (the note is a 16-byte header, then the ID).
+# Files that differ only inside their Build ID: same size, same note place, no differing byte outside the
+# ID itself (the note is a 16-byte header, then the ID).
 note_at() { readelf -SW "$1" 2>/dev/null | sed -n 's/^ *\[ *[0-9]*\] \.note\.gnu\.build-id  *NOTE  *[0-9a-f]*  *\([0-9a-f]*\) \([0-9a-f]*\) .*/\1 \2/p' | head -n1; }
 id_only() {
   local r; r="$(note_at "$1")"
@@ -518,11 +520,9 @@ id_only() {
 while IFS= read -r f; do
   ! id_only "$f" "built-extracted/${f#official-extracted/}" || echo "${f#official-extracted/}" >> build-id-only.txt
 done < differing.txt
-# Official files against our files from before packaging (the app build and the dependency prefix), so no
-# packaging tool touched our side. The packaged copy must hold the same section, or the file we name is not its
-# source. A section that can't be read or matched up this way is no evidence, never an error.
+# Official files against our files from before packaging, so no packaging tool touched our side. The packaged
+# copy must hold the same section, or the file we name is not its source. An unreadable section is no evidence.
 : > source-evidence.txt
-: > source-evidence-unread.txt
 while IFS=' ' read -r f ours; do
   grep -qxF "official-extracted/$f" differing.txt || continue
   for sec in .text .rodata; do
@@ -534,11 +534,7 @@ while IFS=' ' read -r f ours; do
        [ -s /tmp/official.sec ] && [ -s /tmp/ours.sec ] && cmp -s /tmp/ours.sec /tmp/built.sec; then
       d=0; cmp -s /tmp/official.sec /tmp/ours.sec || d=$?
     fi
-    case "$d" in
-      0) ;;
-      1) echo "$f $sec" >> source-evidence.txt ;;
-      *) echo "$f $sec" >> source-evidence-unread.txt ;;
-    esac
+    [ "$d" != 1 ] || echo "$f $sec" >> source-evidence.txt
   done
 done < <(
   echo "usr/bin/blockstream $OUT/pre-packaging/blockstream"
@@ -557,11 +553,11 @@ pins=upstream
 stage "done"
 INNER_EOF
 
-# ---- Build image --------------------------------------------------------------
+# ---- Build image ----
 ws_section "Build image (upstream's ci/linux-x86_64 recipe), about 30-90 minutes"
-# Upstream's own Dockerfile with four replacements: the base image (and package source), the Qt installer block, the AppImage
-# tools line, the lwk step (repeated; older recipes have none). The first three must be found exactly once; the difference
-# from upstream's file is printed.
+# Upstream's own Dockerfile with four replacements: base image (and package source), Qt installer block, AppImage
+# tools line, lwk step (repeated; older recipes have none). The first three must be found exactly once; the
+# difference from upstream's file is printed.
 UP="$SRC/ci/linux-x86_64/Dockerfile" DF="$W/Dockerfile"
 for a in '^FROM ubuntu:jammy AS base0$' '^RUN curl -L -O https://download\.qt\.io/.*qt-online-installer' '^ENV PATH="/qt/[0-9.]+/gcc_64/bin/:\$PATH"$' '^RUN \./download-appimage-binaries\.sh$'; do
   [[ "$(grep -cE "$a" "$UP" || true)" == 1 ]] || ws_no_verdict "upstream's ci/linux-x86_64/Dockerfile changed: no single line matching $a"
@@ -569,9 +565,9 @@ done
 LWK_RE='^RUN \. /root/\.cargo/env && tools/buildlwk\.sh$'
 n="$(grep -cE "$LWK_RE" "$UP" || true)"
 [[ "$n" -le 1 && "$(grep -c 'buildlwk\.sh *$' "$UP" || true)" == "$n" ]] || ws_no_verdict "upstream's ci/linux-x86_64/Dockerfile changed: its lwk step is not the known line"
-# The official liblwk.so's Build ID, read with no network (the AppImage's own runtime unpacks the file).
-LWK_ID="$(ws_ctr run --network none "${TOOLS_FLAGS[@]}" "$TOOLS_IMG" -c 'cd /tmp && chmod +x "/w/out/official-$1" && "/w/out/official-$1" --appimage-extract usr/lib/liblwk.so > /dev/null 2>&1
-  readelf -n squashfs-root/usr/lib/liblwk.so 2>/dev/null | grep -oE "Build ID: [0-9a-f]+" | head -n1 | cut -d" " -f3' sh "$APPIMAGE" < /dev/null || true)"
+# The official liblwk.so's Build ID.
+LWK_ID="$(peek 'unsquashfs -q -n -o "$off" -d x "$f" usr/lib/liblwk.so > /dev/null 2>&1
+  readelf -n x/usr/lib/liblwk.so 2>/dev/null | grep -oE "Build ID: [0-9a-f]+" | head -n1 | cut -d" " -f3' "official-$APPIMAGE" 2> /dev/null || true)"
 [[ "$LWK_ID" =~ ^[0-9a-f]{40}$ ]] || LWK_ID=""
 echo "Official liblwk.so Build ID: ${LWK_ID:-none}"
 # Nothing but the known Qt installer lines may be in the replaced block.
@@ -597,7 +593,7 @@ ws_ctr build "${BUILD_FLAGS[@]}" \
 [[ "${st[1]}" == 0 ]] || ws_no_verdict "could not write $W/build_image.log"
 [[ "${st[0]}" == 0 ]] || ws_no_verdict "the build image failed (exit ${st[0]}); it holds the toolchain and dependencies, not the app. See $W/build_image.log"
 
-# ---- App build, packaging, comparison ------------------------------------------
+# ---- App build, packaging, comparison ----
 ws_section "App build"
 st=(0 0)
 ws_ctr run --rm --name "$BUILD_CTR" --network none -v "$OUT:/out" -v "$SRC:/green_qt:ro" \
@@ -613,7 +609,7 @@ if [[ "${st[0]}" != 0 ]]; then
     || ws_no_verdict "failed in step '${STAGE:-start}' (exit ${st[0]}), not shown to be the source's fault. See $W/build_app.log"
   hit="$(grep -m1 -E 'fatal error: .*No such file or directory|No space left|[Cc]annot allocate memory|virtual memory exhausted|Killed|signal terminated program|internal compiler error' "$W/build_app.log" || true)"
   [[ -z "$hit" ]] || ws_no_verdict "app build failed, but not shown to be the source's fault: ${hit:0:160}"
-  # Compiler diagnostics must all be in files of the source tree (the build runs in $CO/build), with no /../.
+  # Compiler diagnostics must all be in files of the source tree (the build runs in $CO/build), no /../.
   grep -E '^[^ ]+(:[0-9]+)+: (fatal )?error:' "$W/build_app.log" > "$W/diagnostics.txt" || true
   hit="$(grep -m1 -vE "^(${CO}|\.\.)/(app|modules|src|tests)/[^ :]+\.(c|cc|cpp|cxx|h|hpp)(:[0-9]+)+: " "$W/diagnostics.txt" || true)"
   [[ -n "$hit" ]] || hit="$(grep -m1 -E '^[^ :]*/\.\./' "$W/diagnostics.txt" || true)"
@@ -625,18 +621,24 @@ if [[ "${st[0]}" != 0 ]]; then
 else
   grep -qx DONE "$OUT/RESULT" 2>/dev/null || ws_no_verdict "the build container ended without a result"
   PINS="$(sed -n 's/^PINS //p' "$OUT/RESULT")" PLACEHOLDERS="$(sed -n 's/^PLACEHOLDERS //p' "$OUT/RESULT")" PUBLIC="$(sed -n 's/^PUBLIC //p' "$OUT/RESULT")"
-  N_FILES="$(wc -l < "$OUT/diff-payload.txt")" N_META="$(wc -l < "$OUT/diff-metadata-lines.txt")"
-  cat "$OUT/diff-payload.txt" "$OUT/diff-metadata-lines.txt" > "$W/diff_full.txt"
+  BUILT_HASH="$(ws_sha256 "$OUT/built-${APPIMAGE}")"
+  for s in official built; do
+    peek "$LIST_SH" "$s-$APPIMAGE" > "$OUT/list-$s.txt" && [[ "$(wc -l < "$OUT/list-$s.txt")" -gt 50 ]] \
+      || ws_no_verdict "could not list the SquashFS of the $s AppImage"
+  done
+  diff "$OUT/list-official.txt" "$OUT/list-built.txt" | grep '^[<>]' > "$OUT/diff-archive.txt" || true
+  N_FILES="$(wc -l < "$OUT/diff-payload.txt")" N_META="$(wc -l < "$OUT/diff-metadata-lines.txt")" N_ARCH="$(wc -l < "$OUT/diff-archive.txt")"
+  cat "$OUT/diff-payload.txt" "$OUT/diff-metadata-lines.txt" "$OUT/diff-archive.txt" > "$W/diff_full.txt"
   EVIDENCE="$(tr '\n' ';' < "$OUT/source-evidence.txt")"
   LWK_N="$(cat "$OUT/lwk-builds.txt")" ID_ONLY="$(tr '\n' ' ' < "$OUT/build-id-only.txt" | sed 's/ $//')"
   LWK_NOTE="no lwk step ran in upstream's recipe"
   if [[ "$LWK_N" =~ ^[1-9][0-9]*$ ]]; then
-    LWK_NOTE="upstream's lwk step ran ${LWK_N} time(s); it is repeated, at most 10 times, while liblwk.so's Build ID is not the official ${LWK_ID:-(not read)}. That ID varies between runs of the same recipe"
+    LWK_NOTE="upstream's lwk step ran ${LWK_N} time(s); it is repeated, at most 10 times, until liblwk.so's Build ID is the official ${LWK_ID:-(not read)}, which varies between runs"
   fi
-  # What may decide the verdict: section evidence only if a packaging tool was substituted; never a file that
-  # differs only inside its Build ID, a Qt file on one side only, or the executable of a placeholder build.
+  # What may decide: section evidence only if a packaging tool was substituted; never a file that differs
+  # only inside its Build ID, a Qt file on one side only, or the executable of a placeholder build.
   if [[ "$PINS" == *stale-fallback* ]]; then cp "$OUT/source-evidence.txt" "$W/independent.txt"
-  else cp "$W/diff_full.txt" "$W/independent.txt"; fi
+  else cat "$OUT/diff-payload.txt" "$OUT/diff-metadata-lines.txt" > "$W/independent.txt"; fi
   awk 'function path(l) { l = substr(l, 16); sub(/ -> .*$/, "", l); return l }
     NR == FNR { if (/^[<>] /) n[path($0)]++; next }
     /^Only in (official|built)-extracted\/usr\/(plugins|qml|libexec|resources|translations)[^:]*: / { next }
@@ -650,10 +652,26 @@ else
     grep -vE '^usr/bin/blockstream (\.text|\.rodata)$|^Files official-extracted/usr/bin/blockstream and |^[<>] .{10} f \./usr/bin/blockstream -> $' "$W/independent.txt" > "$W/independent.tmp" || true
     mv "$W/independent.tmp" "$W/independent.txt"
   fi
-  if [[ "$N_FILES" == 0 && "$N_META" == 0 ]]; then
-    [[ "$PLACEHOLDERS" == none ]] || ws_no_verdict "no difference found, but in a placeholder build"
-    VERDICT=reproducible DIFF_TEXT="(no differences in the unpacked AppImage)"
+  # Stored modes, owners and times (entries on both sides, not Qt's): all if no tool was substituted; if
+  # only linuxdeploy was, those of entries that did not exist when it had finished.
+  STORED=none R="$OUT/appimage-tools-report.txt"
+  if [[ "$PINS" == upstream ]]; then STORED=all
+  elif [[ "$(grep -c SUBSTITUTED "$R")" == 1 && -s "$OUT/after-linuxdeploy.txt" ]] && grep -q '^linuxdeploy-x86_64.AppImage: SUBSTITUTED' "$R"; then
+    STORED="entries created after linuxdeploy had finished"
+  fi
+  [[ "$STORED" == none ]] || awk -v m="$STORED" 'function p(l) { sub(/^. [^ ]+ [^ ]+ [^ ]+ [^ ]+ /, "", l); sub(/ -> .*$/, "", l); return l }
+    k == 1 { old[$0]; next }
+    k == 2 { n[p($0)]++; next }
+    n[p($0)] == 2 && (m == "all" || !(p($0) in old)) && p($0) !~ /^squashfs-root\/usr\/((plugins|qml|libexec|resources|translations)(\/|$)|lib\/lib(Qt6|av|sw|icu))/' \
+    k=1 "$OUT/after-linuxdeploy.txt" k=2 "$OUT/diff-archive.txt" k=3 "$OUT/diff-archive.txt" >> "$W/independent.txt"
+  SAME=no
+  if [[ "$BUILT_HASH" == "$APP_HASH" ]]; then
+    SAME=yes VERDICT=reproducible DIFF_TEXT="(none: our AppImage is the official file, byte for byte)"
   else
+    if [[ "$N_FILES$N_META$N_ARCH" == 000 ]]; then
+      echo "The AppImage files differ, but no listed line does (SquashFS layout, or a time below one minute)" > "$W/diff_full.txt"
+      [[ "$PINS" != upstream ]] || cp "$W/diff_full.txt" "$W/independent.txt"
+    fi
     [[ -s "$W/independent.txt" ]] \
       || ws_no_verdict "no difference is independent of substituted packaging tools (${PINS}), placeholder inputs (${PLACEHOLDERS}), the Qt installer and Build IDs (${ID_ONLY:-none}). See $W/diff_full.txt"
     # Same lines as diff_full.txt, the deciding ones first.
@@ -670,7 +688,8 @@ if [[ "$VERDICT" == ftbfs ]]; then
   NOTES+=$'\n'"${DIFF_TEXT}"
 else
   NOTES+="
-Unpacked AppImages compared: ${N_FILES} payload and ${N_META} metadata difference lines, all listed.
+Our AppImage is the official file byte for byte: ${SAME}. Difference lines, all listed: ${N_FILES} payload, ${N_META} metadata, ${N_ARCH} stored (per SquashFS entry: mode, owner, time to the minute, link target; runtime stub).
+Stored values that can decide: ${STORED}.
 Qt $(cat "$OUT/qt-version.txt") from the open Qt repository. AppImage tools: ${PINS}.
 Sections differing between official files and ours before packaging: ${EVIDENCE:-none}
 Files differing only inside their Build ID (never decides; the ID also covers parts that are not shipped): ${ID_ONLY:-none}
@@ -680,10 +699,10 @@ CI values replaced by placeholders: ${PLACEHOLDERS}"
   [[ "$PLACEHOLDERS" == none ]] || NOTES+="
 This run lacked those inputs of upstream's; the executable compared is a placeholder build and does not count.
 Differences independent of placeholders, substituted tools, the Qt installer and Build IDs: $(wc -l < "$W/independent.txt")."
-  echo "Details per differing file: $OUT/diff-details.txt"
-  echo "Differences that decide the verdict: $(wc -l < "$W/independent.txt") (list: $W/independent.txt)"
+  echo "Differences that decide: $(wc -l < "$W/independent.txt") ($W/independent.txt); per file: $OUT/diff-details.txt"
   echo "Sections differing between official files and ours before packaging: ${EVIDENCE:-none}"
   echo "Files differing only inside their Build ID (never decides): ${ID_ONLY:-none}"
+  echo "Stored values that can decide: ${STORED}; lists: $OUT/list-*.txt"
   ws_section "Build inputs"
   echo "Qt $(cat "$OUT/qt-version.txt"): $(cat "$OUT/qt-modules.txt")"
   cat "$OUT/qt-extensions.txt"
@@ -703,6 +722,6 @@ echo "Tag:     ${TAG}, ${TAG_TYPE}; tag object ${TAG_SIG}; commit ${COMMIT_SIG};
 echo "Release: ${SIG_STATUS}"
 echo "----- Hashes -----"
 echo "appHash is the sha256 of the official ${APPIMAGE}, as published: use this one."
-[[ "$VERDICT" == ftbfs ]] || echo "builtHash (our AppImage, never publish): $(ws_sha256 "$OUT/built-${APPIMAGE}")"
+[[ "$VERDICT" == ftbfs ]] || echo "builtHash (our AppImage, never publish): ${BUILT_HASH}; equal to appHash: ${SAME}"
 ws_write_yaml "$VERDICT" "$NOTES" "$APP_HASH"
 [[ "$VERDICT" == reproducible ]] || exit "$WS_EXIT_FAIL"
