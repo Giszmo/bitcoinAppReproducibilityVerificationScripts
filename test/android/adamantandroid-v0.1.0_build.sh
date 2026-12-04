@@ -13,8 +13,9 @@
 #   base.apk + split_config.*.apk. Source: tag v<versionName> (versionCode is computed from package.json by
 #   upstream's build.gradle). Build as upstream's .github/workflows/capacitor-android.yml: Node 24 + the npm of
 #   "packageManager", npm ci, schema:generate, android:prebuild (vue-tsc + vite), cap sync, then gradlew
-#   assembleRelease (APK) or bundleRelease (AAB), JDK 21, at CI's checkout path, with BUILD_BRANCH and BUILD_DATE
-#   read from the build stamp in the official JS (upstream's buildInfoPlugin; the date is the CI build time). Not signed: signing adds only
+#   assembleRelease (APK) or bundleRelease (AAB), JDK 21, at CI's checkout path, with BUILD_BRANCH read from the
+#   build stamp in the official JS (upstream's buildInfoPlugin). Its buildDate is the CI build time, which upstream
+#   can fix: never copied, it stays a counted difference; a check names it when it is the only one. Not signed: signing adds only
 #   official-side META-INF files. Splits are rendered from our AAB with bundletool. Compare every entry; exclude
 #   only official-only root signing files, Play SourceStamp, Play manifest meta-data and decoded-identical
 #   resources, each with printed evidence. The app has no native code: --arch is checked, never needed.
@@ -93,6 +94,33 @@ if bad or n == 0: sys.exit(f"fields not matching: {bad}; Gradle artifacts: {n}")
 print(n)
 EOF
 
+# Is the build time the only difference? Official JS with the official buildDate swapped for ours must equal the
+# built JS; index.html and the service worker must match once the JS name (and index.html's revision) is swapped.
+read -r -d '' STAMP_CHECK <<'EOF' || true
+import re, sys, zipfile
+o, b, counted = zipfile.ZipFile(sys.argv[1]), zipfile.ZipFile(sys.argv[2]), open(sys.argv[3]).read().splitlines()
+js = lambda z: [n for n in z.namelist() if re.fullmatch(r"assets/public/assets/index-[A-Za-z0-9_-]+\.js", n)]
+S = rb"(,buildDate:`)(\d{4}-\d\d-\d\d \d\d:\d\d)(`)"
+oj, bj = js(o), js(b)
+if len(oj) != 1 or len(bj) != 1: sys.exit(1)
+ox, bx = o.read(oj[0]), b.read(bj[0])
+od, bd = re.findall(S, ox), re.findall(S, bx)
+if len(od) != 1 or len(bd) != 1 or od[0][1] == bd[0][1]: sys.exit(1)
+if re.sub(S, lambda m: m[1] + bd[0][1] + m[3], ox) != bx: sys.exit(1)
+on, bn = (x.rsplit("/", 1)[1].encode() for x in (oj[0], bj[0]))
+for f in ("index.html", "service-worker.js"):
+    f = "assets/public/" + f
+    x, y = o.read(f).replace(on, bn), b.read(f)
+    if f.endswith(".js"): x, y = (re.sub(rb'(url:"index\.html",revision:")[0-9a-f]{32}"', rb'\1"', v) for v in (x, y))
+    if x != y: sys.exit(1)
+ok = re.compile(r"[^:]+: (Only in /tmp/[ob]: assets/public/assets/index-[A-Za-z0-9_-]+\.js|Files /tmp/o/assets/public/(index\.html|service-worker\.js) and /tmp/b/\S+ differ)$")
+if not counted or not all(ok.match(l) for l in counted): sys.exit(1)
+print(f"Only difference: the build time in the JS build stamp ({oj[0]}: official {od[0][1].decode()}, this build {bd[0][1].decode()}), "
+      f"which also renames that file and changes index.html and service-worker.js, which reference it. Everything else, "
+      f"Android side included, is identical. Upstream can fix it: buildInfoPlugin uses the current time unless BUILD_DATE is set "
+      f"(e.g. from the commit time or SOURCE_DATE_EPOCH).")
+EOF
+
 VERSION="" BINARY="" ARCH="" REV_ARG="" W="" BG_PID="" HASHES=() BUILD_LOCK_FILE=""
 VNAME="" VCODE="" SIGNER="" APP_HASH="" COMMIT="" REV_SOURCE="" TAG_INFO="" MODE="" DL_NOTE=""
 
@@ -161,7 +189,7 @@ IMG="localhost/ws-adamant:${WS_RUN_ID}"
 ws_workspace adamantandroid "${VERSION:-apk}"
 W="$WS_WORKDIR"
 mkdir -p "${W}/ctx" "${W}/official" "${W}/src" "${W}/gradle-home" "${W}/out" "${W}/cmp" "${W}/bl-staging" || nov "Cannot populate ${W}."
-for c in api dl meta build render pair lock-get lock lock-check compare; do ws_track_container "adamant-${WS_RUN_ID}-${c}"; done
+for c in api dl meta build render pair lock-get lock lock-check compare stamp; do ws_track_container "adamant-${WS_RUN_ID}-${c}"; done
 
 # Background + wait: a signal acts at once; the exit hook reaps it.
 bg_wait() { local rc=0; "$@" & BG_PID=$!; wait "$BG_PID" || rc=$?; BG_PID=""; return $rc; }
@@ -268,13 +296,13 @@ IFS='|' read -r _ pkg VNAME VCODE main_split MAIN_ABIS MIN_SDK SIGNER NEEDS_SPLI
 [[ -z "$VERSION" || "$VERSION" == "$VNAME" ]] || inv "--version ${VERSION} does not match the APK (${VNAME})."
 [[ "$MODE" == splits || "${NEEDS_SPLITS:-0}" == 0 ]] || inv "${MAIN} is a Play base.apk that requires its splits: pass the folder with base.apk and split_config.*.apk."
 VERSION="$VNAME"
-# The JS build stamp (branch, date) is a build input upstream takes from BUILD_BRANCH/BUILD_DATE; read it from the APK.
-BUILD_BRANCH="" BUILD_DATE="" STAMP_NOTE="no build stamp found in the official JS; built with this run's branch and date"
+# The JS build stamp's branch is a build input (BUILD_BRANCH); its buildDate is the build time and is NOT copied.
+BUILD_BRANCH="" OFF_DATE="" STAMP_NOTE="no build stamp found in the official JS; built with this run's branch"
 if [[ "$(grep -c . "${W}/out/stamp.txt" || true)" -eq 1 ]]; then
   st="$(cat "${W}/out/stamp.txt")"
   b="$(sed -n 's/.*,branch:`\([^`]*\)`.*/\1/p' <<< "$st")" dt="$(sed -n 's/.*,buildDate:`\([^`]*\)`.*/\1/p' <<< "$st")"
   if [[ "$st" == "{version:\`${VNAME}\`,"* && "$b" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$dt" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}$ ]]; then
-    BUILD_BRANCH="$b" BUILD_DATE="$dt" STAMP_NOTE="build stamp from the official JS: BUILD_BRANCH=${b} BUILD_DATE='${dt}' (upstream's buildInfoPlugin inputs)"
+    BUILD_BRANCH="$b" OFF_DATE="$dt" STAMP_NOTE="BUILD_BRANCH=${b} from the official JS build stamp (upstream's buildInfoPlugin); its buildDate '${dt}' not copied"
   fi
 fi
 ws_info "${STAMP_NOTE}"
@@ -355,7 +383,7 @@ PY
 if [[ -n "$m" ]]; then set -- $m; m="is the published wrapper jar of Gradle ${*:1:3}$([[ $# -le 3 ]] || echo " and $(($# - 3)) more")"; else m="MISMATCH: no Gradle release publishes this checksum"; fi
 echo "gradle-wrapper.jar sha256 ${got} ${m} (gradle-wrapper.properties: ${wv:-unknown})" | tee /w/out/wrapper.txt
 echo "=== Toolchain: node $(node --version), npm $(npm --version), $(java -version 2>&1 | head -1)"
-[[ -n "$BUILD_BRANCH" ]] || unset BUILD_BRANCH; [[ -n "$BUILD_DATE" ]] || unset BUILD_DATE
+[[ -n "$BUILD_BRANCH" ]] || unset BUILD_BRANCH; unset BUILD_DATE
 step() { local n="$1" l="$2"; shift 2; echo "=== $* === $(date)"; "$@" > "$l" 2>&1 || { echo "step exit $?" >> "$l"; tail -n 40 "$l"; exit "$n"; }; tail -n 2 "$l"; }
 # postinstall runs husky and schema:generate (openapi-generator-cli fetches its jar from Maven Central).
 step 13 /w/out/npm-ci.log npm ci
@@ -411,7 +439,7 @@ fail_kind() {
 ws_section "BUILD (clone, npm ci, schema:generate, android:prebuild, cap sync, gradlew ${TASK})"
 rc=0
 bxlog build "${W}/build.log" "${MEM_ARGS[@]}" -e "GRADLE_USER_HOME=${GRADLE_HOME}" -e "TASK=${TASK}" \
-  -e "REPO_URL=${REPO_URL}" -e "SRC=${SRC_ROOT}" -e "VNAME=${VNAME}" -e "REV=${REV_ARG}" -e "BUILD_BRANCH=${BUILD_BRANCH}" -e "BUILD_DATE=${BUILD_DATE}" \
+  -e "REPO_URL=${REPO_URL}" -e "SRC=${SRC_ROOT}" -e "VNAME=${VNAME}" -e "REV=${REV_ARG}" -e "BUILD_BRANCH=${BUILD_BRANCH}" \
   -v "${W}:/w" -v "${W}/src:${SRC_ROOT}" -v "${W}/gradle-home:${GRADLE_HOME}" -- bash /w/ctx/build.sh || rc=$?
 COMMIT="$(cat "${W}/out/commit.txt" 2>/dev/null || true)"
 TAG_INFO="$(cat "${W}/out/tag.txt" 2>/dev/null || true)"
@@ -589,6 +617,11 @@ for p in "${PAIRS[@]}"; do
   FILES+="${of} - $(ws_sha256 "${W}/${bf}") - $([[ "$u" -eq 0 ]] && echo MATCHES || { [[ "$u" -gt "$f" ]] && echo "DOESN'T MATCH" || echo UNRESOLVED; })"$'\n'
 done
 
+STAMP_DIFF=""
+if [[ "$UN" -gt 0 && "$TF" -eq 0 && -n "$OFF_DATE" ]]; then
+  STAMP_DIFF="$(bx stamp -v "${W}:/w:ro" -- python3 -I -c "$STAMP_CHECK" "/w/official/${MAIN}" "/w/${PAIRS[0]#*|}" /w/cmp/counted.txt 2>/dev/null || true)"
+fi
+
 ws_section "RESULT"
 if [[ -s "${W}/cmp/counted.txt" ]]; then ws_diff_preview "${W}/cmp/counted.txt"; echo "Accepted ones included: ${W}/cmp/raw.txt"; else ws_diff_preview "${W}/cmp/raw.txt"; fi
 # Unresolved (a tool failed, or no rendered counterpart) cannot decide the verdict alone (#1036).
@@ -597,13 +630,15 @@ TOT="Totals: raw ${RAW}, accepted ${ACC}, unaccounted ${UN} (${TF} of them unres
 if [[ "$WRAP" == *MISMATCH* ]]; then verdict=not_reproducible; ws_warn "VERDICT: NOT REPRODUCIBLE (gradle-wrapper.jar matches no published Gradle checksum)"
 elif [[ "$UN" -eq 0 ]]; then verdict=reproducible; ws_ok "VERDICT: REPRODUCIBLE (every difference earned a class with printed evidence)"
 else verdict=not_reproducible; ws_warn "VERDICT: NOT REPRODUCIBLE (${UN} unaccounted)"; fi
+[[ -z "$STAMP_DIFF" ]] || ws_info "$STAMP_DIFF"
 d="$([[ "$verdict" == reproducible ]] && echo 'BUILDS MATCH BINARIES' || echo 'BUILDS DO NOT MATCH BINARIES')"$'\n'"${FILES}"
-d+="${TOT}"$'\n'"${WRAP}"$'\n'"${C11_NOTE}"
+d+="${TOT}"$'\n'"${WRAP}"$'\n'"${C11_NOTE}"; [[ -z "$STAMP_DIFF" ]] || d+=$'\n'"${STAMP_DIFF}"
 results "$verdict" "$d"
 ws_write_yaml "$verdict" "${APP_ID} ${VNAME} (versionCode ${VCODE}; ${MODE}), official ${MAIN} SHA-256 ${APP_HASH}, signer ${SIGNER}.${DL_NOTE:+ ${DL_NOTE}}
 Built from ${COMMIT} (${REV_SOURCE}). ${TAG_INFO}
 Upstream steps (capacitor-android.yml): npm ci, schema:generate, android:prebuild, cap sync, gradlew ${TASK}, unsigned; signing files are official-only. Input: ${STAMP_NOTE}.
-${PAIR_NOTES}${TOT}.
+${PAIR_NOTES}${TOT}.${STAMP_DIFF:+
+${STAMP_DIFF}}
 ${WRAP}. ${C11_NOTE}" "${HASHES[@]}"
 [[ "$verdict" == reproducible ]] && exit 0
 exit 1
