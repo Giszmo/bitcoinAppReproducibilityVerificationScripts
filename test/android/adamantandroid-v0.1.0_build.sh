@@ -243,10 +243,16 @@ if [[ -z "$BINARY" ]]; then
   asset="ADAMANT.Messenger-${VERSION}-signed.apk"
   ws_section "OFFICIAL APK (GitHub release v${VERSION}, ${asset})"
   # GITHUB_TOKEN is passed by name only, into a private wgetrc in the container; no redirects, so only api.github.com sees it.
-  bx api -e GITHUB_TOKEN -- sh -c 'umask 077; c="$(mktemp)" || exit 9
+  api_get() { bx "$1" -e GITHUB_TOKEN -- sh -c 'umask 077; c="$(mktemp)" || exit 9
     if [ -n "${GITHUB_TOKEN:-}" ]; then printf "header = Authorization: Bearer %s\n" "$GITHUB_TOKEN" > "$c" || exit 9; fi
-    wget --config="$c" --max-redirect=0 -q -O - --tries=3 --timeout=60 "$1"; r=$?; rm -f "$c"; exit $r' sh "${API_URL}/v${VERSION}" > "${W}/out/release.json" \
-    || nov "GitHub API request for release v${VERSION} failed (network, rate limit or no such release)."
+    wget --config="$c" --max-redirect=0 -q -O - --tries=3 --timeout=60 "$1"; r=$?; rm -f "$c"; exit $r' sh "${API_URL}/v${VERSION}" > "${W}/out/release.json"; }
+  if ! api_get api; then
+    [[ -n "${GITHUB_TOKEN:-}" ]] || nov "GitHub API request for release v${VERSION} failed (network, rate limit or no such release)."
+    # An expired or rejected token must not cost the verdict when the public API answers without it.
+    ws_warn "GitHub API request with GITHUB_TOKEN failed (expired or rejected token?); retrying without the token."
+    GITHUB_TOKEN="" api_get api-notoken || nov "GitHub API request for release v${VERSION} failed with and without GITHUB_TOKEN (network, rate limit or no such release)."
+    ws_warn "GITHUB_TOKEN was not usable; the release was read without it. Check or unset GITHUB_TOKEN."
+  fi
   read -r want url <<< "$(bx api -v "${W}/out:/o:ro" -- python3 -I -c '
 import json, sys
 r = json.load(open("/o/release.json")); a = {x["name"]: x for x in r.get("assets", [])}.get(sys.argv[1])
@@ -306,7 +312,7 @@ if [[ "$(grep -c . "${W}/out/stamp.txt" || true)" -eq 1 ]]; then
   st="$(cat "${W}/out/stamp.txt")"
   sv() { sed -n "s/.*,$1:\`\([^\`]*\)\`.*/\1/p" <<< "$st"; }
   b="$(sv branch)" au="$(sv author)" sc="$(sv commit)" dt="$(sv buildDate)"
-  if [[ "$st" == "{version:\`${VNAME}\`,"* && "$b" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$au" =~ ^([A-Za-z0-9-]{1,39})?$ && "$sc" =~ ^[0-9a-f]{7}$ \
+  if [[ "$st" == "{version:\`${VNAME}\`,"* && "$b" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$au" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?)?$ && "$sc" =~ ^[0-9a-f]{7}$ \
         && "$dt" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}$ ]]; then
     BUILD_BRANCH="$b" BUILD_AUTHOR="$au" OFF_DATE="$dt" STAMP_COMMIT="$sc"
     STAMP_NOTE="BUILD_BRANCH=${b} BUILD_AUTHOR=${au:-<empty>} from the official JS build stamp (upstream's buildInfoPlugin); its buildDate '${dt}' not copied; it names commit ${sc}"
