@@ -13,8 +13,8 @@
 #   base.apk + split_config.*.apk. Source: tag v<versionName> (versionCode is computed from package.json by
 #   upstream's build.gradle). Build as upstream's .github/workflows/capacitor-android.yml: Node 24 + the npm of
 #   "packageManager", npm ci, schema:generate, android:prebuild (vue-tsc + vite), cap sync, then gradlew
-#   assembleRelease (APK) or bundleRelease (AAB), JDK 21, at CI's checkout path, with BUILD_BRANCH read from the
-#   build stamp in the official JS (upstream's buildInfoPlugin). Its buildDate is the CI build time, which upstream
+#   assembleRelease (APK) or bundleRelease (AAB), JDK 21, at CI's checkout path, with BUILD_BRANCH and BUILD_AUTHOR
+#   read from the build stamp in the official JS (upstream's buildInfoPlugin); its commit is checked against ours. Its buildDate is the CI build time, which upstream
 #   can fix: never copied, it stays a counted difference; a check names it when it is the only one. Not signed: signing adds only
 #   official-side META-INF files. Splits are rendered from our AAB with bundletool. Compare every entry; exclude
 #   only official-only root signing files, Play SourceStamp, Play manifest meta-data and decoded-identical
@@ -138,7 +138,7 @@ Usage: ${SCRIPT_NAME} [--binary <apk|dir>] [--version <v>] [--arch <abi>] [--typ
   --arch           optional; the app has no native code, so any ABI is accepted unless the APK has native code
   --type           accepted, unused
   --commit         build this commit (7-40 hex) instead of tag v<versionName>
-Env: MEM_LIMIT (docker only, default 24g); WS_DEVICE_SDK (default minSdk). GitHub API calls are unauthenticated.
+Env: MEM_LIMIT (docker only, default 24g); WS_DEVICE_SDK (default minSdk). GITHUB_TOKEN (optional, API only).
 Exit codes: 0 reproducible, 1 not_reproducible/ftbfs/no verdict, 2 invalid parameters
 EOF
 }
@@ -242,7 +242,10 @@ ws_ok "Image ${IMG} built (per-run, removed at exit)."
 if [[ -z "$BINARY" ]]; then
   asset="ADAMANT.Messenger-${VERSION}-signed.apk"
   ws_section "OFFICIAL APK (GitHub release v${VERSION}, ${asset})"
-  bx api -- wget -q -O - --tries=3 --timeout=60 "${API_URL}/v${VERSION}" > "${W}/out/release.json" \
+  # GITHUB_TOKEN is passed by name only, into a private wgetrc in the container; no redirects, so only api.github.com sees it.
+  bx api -e GITHUB_TOKEN -- sh -c 'umask 077; c="$(mktemp)" || exit 9
+    if [ -n "${GITHUB_TOKEN:-}" ]; then printf "header = Authorization: Bearer %s\n" "$GITHUB_TOKEN" > "$c" || exit 9; fi
+    wget --config="$c" --max-redirect=0 -q -O - --tries=3 --timeout=60 "$1"; r=$?; rm -f "$c"; exit $r' sh "${API_URL}/v${VERSION}" > "${W}/out/release.json" \
     || nov "GitHub API request for release v${VERSION} failed (network, rate limit or no such release)."
   read -r want url <<< "$(bx api -v "${W}/out:/o:ro" -- python3 -I -c '
 import json, sys
@@ -296,13 +299,17 @@ IFS='|' read -r _ pkg VNAME VCODE main_split MAIN_ABIS MIN_SDK SIGNER NEEDS_SPLI
 [[ -z "$VERSION" || "$VERSION" == "$VNAME" ]] || inv "--version ${VERSION} does not match the APK (${VNAME})."
 [[ "$MODE" == splits || "${NEEDS_SPLITS:-0}" == 0 ]] || inv "${MAIN} is a Play base.apk that requires its splits: pass the folder with base.apk and split_config.*.apk."
 VERSION="$VNAME"
-# The JS build stamp's branch is a build input (BUILD_BRANCH); its buildDate is the build time and is NOT copied.
-BUILD_BRANCH="" OFF_DATE="" STAMP_NOTE="no build stamp found in the official JS; built with this run's branch"
+# The JS build stamp's branch and author are build inputs (BUILD_BRANCH, BUILD_AUTHOR); its buildDate is the build
+# time and is NOT copied; its commit is compared with the built one.
+BUILD_BRANCH="" BUILD_AUTHOR="" OFF_DATE="" STAMP_COMMIT="" STAMP_NOTE="no build stamp found in the official JS; built with this run's branch and author"
 if [[ "$(grep -c . "${W}/out/stamp.txt" || true)" -eq 1 ]]; then
   st="$(cat "${W}/out/stamp.txt")"
-  b="$(sed -n 's/.*,branch:`\([^`]*\)`.*/\1/p' <<< "$st")" dt="$(sed -n 's/.*,buildDate:`\([^`]*\)`.*/\1/p' <<< "$st")"
-  if [[ "$st" == "{version:\`${VNAME}\`,"* && "$b" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$dt" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}$ ]]; then
-    BUILD_BRANCH="$b" OFF_DATE="$dt" STAMP_NOTE="BUILD_BRANCH=${b} from the official JS build stamp (upstream's buildInfoPlugin); its buildDate '${dt}' not copied"
+  sv() { sed -n "s/.*,$1:\`\([^\`]*\)\`.*/\1/p" <<< "$st"; }
+  b="$(sv branch)" au="$(sv author)" sc="$(sv commit)" dt="$(sv buildDate)"
+  if [[ "$st" == "{version:\`${VNAME}\`,"* && "$b" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$au" =~ ^([A-Za-z0-9-]{1,39})?$ && "$sc" =~ ^[0-9a-f]{7}$ \
+        && "$dt" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}$ ]]; then
+    BUILD_BRANCH="$b" BUILD_AUTHOR="$au" OFF_DATE="$dt" STAMP_COMMIT="$sc"
+    STAMP_NOTE="BUILD_BRANCH=${b} BUILD_AUTHOR=${au:-<empty>} from the official JS build stamp (upstream's buildInfoPlugin); its buildDate '${dt}' not copied; it names commit ${sc}"
   fi
 fi
 ws_info "${STAMP_NOTE}"
@@ -383,12 +390,12 @@ PY
 if [[ -n "$m" ]]; then set -- $m; m="is the published wrapper jar of Gradle ${*:1:3}$([[ $# -le 3 ]] || echo " and $(($# - 3)) more")"; else m="MISMATCH: no Gradle release publishes this checksum"; fi
 echo "gradle-wrapper.jar sha256 ${got} ${m} (gradle-wrapper.properties: ${wv:-unknown})" | tee /w/out/wrapper.txt
 echo "=== Toolchain: node $(node --version), npm $(npm --version), $(java -version 2>&1 | head -1)"
-[[ -n "$BUILD_BRANCH" ]] || unset BUILD_BRANCH; unset BUILD_DATE
+[[ -n "$BUILD_BRANCH" ]] || unset BUILD_BRANCH; [[ -n "$BUILD_AUTHOR" ]] || unset BUILD_AUTHOR; unset BUILD_DATE
 step() { local n="$1" l="$2"; shift 2; echo "=== $* === $(date)"; "$@" > "$l" 2>&1 || { echo "step exit $?" >> "$l"; tail -n 40 "$l"; exit "$n"; }; tail -n 2 "$l"; }
 # postinstall runs husky and schema:generate (openapi-generator-cli fetches its jar from Maven Central).
 step 13 /w/out/npm-ci.log npm ci
-# C11 inventory: binaries committed or in ADAMANT's own npm packages.
-{ git ls-files -z -- '*.so' '*.a' '*.aar' '*.jar' '*.wasm' | grep -zv '^android/gradle/wrapper/gradle-wrapper\.jar$' | xargs -0 -r sha256sum
+# C11 inventory: binaries committed (submodules included) or in ADAMANT's own npm packages.
+{ git ls-files -z --recurse-submodules -- '*.so' '*.a' '*.aar' '*.jar' '*.wasm' | grep -zv '^android/gradle/wrapper/gradle-wrapper\.jar$' | xargs -0 -r sha256sum
   python3 -I -c 'import json; [print(k) for k, v in json.load(open("package-lock.json"))["packages"].items() if k and ("github.com/Adamant-im/" in v.get("resolved", "") or "/adamant" in k.lower())]' \
     | while IFS= read -r d; do [[ ! -d "$d" ]] || find "$d" -type f \( -name '*.so' -o -name '*.a' -o -name '*.aar' -o -name '*.jar' -o -name '*.wasm' \); done \
     | sort | tr '\n' '\0' | xargs -0 -r sha256sum; } > /w/out/c11.txt || exit 18
@@ -439,7 +446,7 @@ fail_kind() {
 ws_section "BUILD (clone, npm ci, schema:generate, android:prebuild, cap sync, gradlew ${TASK})"
 rc=0
 bxlog build "${W}/build.log" "${MEM_ARGS[@]}" -e "GRADLE_USER_HOME=${GRADLE_HOME}" -e "TASK=${TASK}" \
-  -e "REPO_URL=${REPO_URL}" -e "SRC=${SRC_ROOT}" -e "VNAME=${VNAME}" -e "REV=${REV_ARG}" -e "BUILD_BRANCH=${BUILD_BRANCH}" \
+  -e "REPO_URL=${REPO_URL}" -e "SRC=${SRC_ROOT}" -e "VNAME=${VNAME}" -e "REV=${REV_ARG}" -e "BUILD_BRANCH=${BUILD_BRANCH}" -e "BUILD_AUTHOR=${BUILD_AUTHOR}" \
   -v "${W}:/w" -v "${W}/src:${SRC_ROOT}" -v "${W}/gradle-home:${GRADLE_HOME}" -- bash /w/ctx/build.sh || rc=$?
 COMMIT="$(cat "${W}/out/commit.txt" 2>/dev/null || true)"
 TAG_INFO="$(cat "${W}/out/tag.txt" 2>/dev/null || true)"
@@ -469,7 +476,12 @@ WRAP="$(cat "${W}/out/wrapper.txt" 2>/dev/null || true)"
 C11_N="$(grep -c . "${W}/out/c11.txt" || true)"
 if [[ "$C11_N" -eq 0 ]]; then C11_NOTE="Prebuilt .so/.a/.aar/.jar/.wasm committed or from ADAMANT's own packages: none."
 else C11_NOTE="Prebuilt binaries committed or from ADAMANT's own packages, NOT rebuilt (C11 rollout): $(awk '{printf "%s %s; ", $2, $1}' "${W}/out/c11.txt")"; fi
-ws_ok "Built from ${COMMIT}. ${TAG_INFO}"; echo "$WRAP"; echo "$C11_NOTE"
+COMMIT_NOTE=""
+if [[ -n "$STAMP_COMMIT" ]]; then
+  if [[ "$COMMIT" == "$STAMP_COMMIT"* ]]; then COMMIT_NOTE="The official build stamp names commit ${STAMP_COMMIT}, the built commit."
+  else COMMIT_NOTE="WARNING: the official build stamp names commit ${STAMP_COMMIT}, NOT the built commit ${COMMIT:0:10}: the release was built from other source."; fi
+fi
+ws_ok "Built from ${COMMIT}. ${TAG_INFO}"; echo "$WRAP"; echo "$C11_NOTE"; [[ -z "$COMMIT_NOTE" ]] || ws_info "$COMMIT_NOTE"
 
 ws_section "BUILD RECORD (ws-buildlock from this run's fresh Gradle cache; verdict unaffected)"
 bl_rc=0
@@ -632,11 +644,11 @@ elif [[ "$UN" -eq 0 ]]; then verdict=reproducible; ws_ok "VERDICT: REPRODUCIBLE 
 else verdict=not_reproducible; ws_warn "VERDICT: NOT REPRODUCIBLE (${UN} unaccounted)"; fi
 [[ -z "$STAMP_DIFF" ]] || ws_info "$STAMP_DIFF"
 d="$([[ "$verdict" == reproducible ]] && echo 'BUILDS MATCH BINARIES' || echo 'BUILDS DO NOT MATCH BINARIES')"$'\n'"${FILES}"
-d+="${TOT}"$'\n'"${WRAP}"$'\n'"${C11_NOTE}"; [[ -z "$STAMP_DIFF" ]] || d+=$'\n'"${STAMP_DIFF}"
+d+="${TOT}"$'\n'"${WRAP}"$'\n'"${C11_NOTE}"; [[ -z "$COMMIT_NOTE" ]] || d+=$'\n'"${COMMIT_NOTE}"; [[ -z "$STAMP_DIFF" ]] || d+=$'\n'"${STAMP_DIFF}"
 results "$verdict" "$d"
 ws_write_yaml "$verdict" "${APP_ID} ${VNAME} (versionCode ${VCODE}; ${MODE}), official ${MAIN} SHA-256 ${APP_HASH}, signer ${SIGNER}.${DL_NOTE:+ ${DL_NOTE}}
 Built from ${COMMIT} (${REV_SOURCE}). ${TAG_INFO}
-Upstream steps (capacitor-android.yml): npm ci, schema:generate, android:prebuild, cap sync, gradlew ${TASK}, unsigned; signing files are official-only. Input: ${STAMP_NOTE}.
+Upstream steps (capacitor-android.yml): npm ci, schema:generate, android:prebuild, cap sync, gradlew ${TASK}, unsigned; signing files are official-only. Input: ${STAMP_NOTE}.${COMMIT_NOTE:+ ${COMMIT_NOTE}}
 ${PAIR_NOTES}${TOT}.${STAMP_DIFF:+
 ${STAMP_DIFF}}
 ${WRAP}. ${C11_NOTE}" "${HASHES[@]}"
