@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# gemwallet-v0.3.0_build.sh - Gem Wallet Android reproducible build verification
-# Version:          v0.3.0
+# gemwallet-v0.3.1_build.sh - Gem Wallet Android reproducible build verification
+# Version:          v0.3.1
 # Last modified by: Claude Opus 5.5 for Danny Garcia
-# Last modified on: 2026-11-25
+# Last modified on: 2026-12-07
 # Organization:     WalletScrutiny.com
 # App ID:           com.gemwallet.android
 # Project:          https://github.com/gemwalletcom/wallet
 # Disclaimer: provided as-is, without warranty. Review before running. This is not a security audit.
-# Steps: read the official APK(s) (Play split set or GitHub universal APK), clone the release tag,
-#   build the tag's own android/reproducible toolchain image (linux/amd64) and run its entrypoint for
-#   the matching channel (universal or google), compare every ZIP entry, write results.
+# Steps: read the official APK(s) (Play split set, GitHub universal APK or F-Droid APK), clone the
+#   release tag, build the tag's own android/reproducible toolchain image (linux/amd64) and run its
+#   entrypoint for the matching channel (universal, fdroid or google), compare every ZIP entry, write results.
 #   Library ws-rb-core (#1023); build-lock.json from the Gradle cache (#1000) never changes the verdict.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
 
-SCRIPT_NAME="gemwallet-v0.3.0_build.sh"
-SCRIPT_VERSION="v0.3.0"
+SCRIPT_NAME="gemwallet-v0.3.1_build.sh"
+SCRIPT_VERSION="v0.3.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -69,7 +69,9 @@ APKTOOL_URL="https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apk
 APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
 BUILDLOCK_REV="6eb3c49f860de9b6fbe152cb0c71dd9a4413a979"
 BUILDLOCK_SHA256="fc1d41a45cd1fb455edab9478078c827937761c85966272f4487930f718f8812"
+# Each channel's update link (android/gradle/channels.gradle.kts) is compiled into the dex; it names the channel.
 UNIVERSAL_MARK="apk.gemwallet.com/gem_wallet_latest.apk"
+FDROID_MARK="f-droid.org/en/packages/com.gemwallet.android"
 PLATFORM="linux/amd64"   # upstream's docker.sh builds every channel as x86-64 Linux (since 2.114.103)
 declare -A BUNDLETOOL_SHA256=(
   [1.18.1]=675786493983787ffa11550bdb7c0715679a44e1643f3ff980a529e9c822595c
@@ -77,7 +79,7 @@ declare -A BUNDLETOOL_SHA256=(
   [1.18.3]=a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
 )
 
-VERSION="" ARCH="" BINARY="" DEVICE_SDK="" MODE="" TAG="" COMMIT="" SIGNER="" VNAME="" VCODE="" APP_HASH=""
+VERSION="" ARCH="" TYPE="" BINARY="" DEVICE_SDK="" MODE="" TAG="" COMMIT="" SIGNER="" VNAME="" VCODE="" APP_HASH=""
 COUNTED=0 BG_PID="" W="" HASHES=()
 declare -a OFFICIAL=() LABELS=() NCOUNT=() NACC=() OFF_HASH=() BUILT_HASH=()
 
@@ -90,12 +92,13 @@ ws_install_traps
 usage() {
   cat <<EOF
 Usage: ${SCRIPT_NAME} [--binary <apk|split dir>] [--version <v>] [--arch <abi>] [--type <t>]
-  --binary, --apk  GitHub universal APK, Play base.apk, or a directory of Play split APKs
+  --binary, --apk  GitHub universal or F-Droid APK, Play base.apk, or a directory of Play split APKs
   --version        release version; read from the APK when omitted. Without --binary the
-                   GitHub universal APK of this version is downloaded and checked against
-                   the release's published sha256
+                   GitHub APK of this version is downloaded and checked against the
+                   release's published sha256
   --arch           ABI of the split set (default: the ABI split present, else arm64-v8a)
-  --type           accepted for ABS compatibility; unused
+  --type           without --binary: fdroid downloads the F-Droid APK, anything else the
+                   universal APK. With --binary the APK itself decides; --type is ignored
   --device-sdk     device API level for bundletool (default: 32)
   --help
 Exit codes: 0 reproducible, 1 not_reproducible/ftbfs/no verdict, 2 invalid parameters
@@ -107,7 +110,7 @@ while [[ $# -gt 0 ]]; do
     --binary|--apk) ws_require_value "$1" "${2:-}"; BINARY="$2"; shift 2 ;;
     --version)      ws_require_value "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
     --arch)         ws_require_value "$1" "${2:-}"; ARCH="$2"; shift 2 ;;
-    --type)         ws_require_value "$1" "${2:-}"; shift 2 ;;
+    --type)         ws_require_value "$1" "${2:-}"; TYPE="$2"; shift 2 ;;
     --device-sdk)   ws_require_value "$1" "${2:-}"; DEVICE_SDK="$2"; shift 2 ;;
     -h|--help)      usage; exit 0 ;;
     *)              ws_unknown_arg "$1" "${2:-}"; shift "$WS_SHIFT" ;;
@@ -147,20 +150,21 @@ b="$($A/aapt dump badging "$1" 2>/dev/null | head -n1)"
 g() { printf '%s\n' "$b" | sed -n "s/.* $1='\([^']*\)'.*/\1/p"; }
 m="$($A/aapt dump xmltree "$1" AndroidManifest.xml 2>/dev/null | grep -c -E 'isSplitRequired|requiredSplitTypes|vending\.splits\.required')"
 u="$(unzip -p "$1" 'classes*.dex' 2>/dev/null | grep -a -c "$2")"
+f="$(unzip -p "$1" 'classes*.dex' 2>/dev/null | grep -a -c "$3")"
 s="$($A/apksigner verify --print-certs "$1" 2>/dev/null | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
-echo "$(g name)|$(g versionName)|$(g versionCode)|$(g split)|${m:-0}|${u:-0}|${s}|$(sha256sum "$1" | cut -d' ' -f1)"
+echo "$(g name)|$(g versionName)|$(g versionCode)|$(g split)|${m:-0}|${u:-0}|${f:-0}|${s}|$(sha256sum "$1" | cut -d' ' -f1)"
 EOF
 
 probe() {
   local d out
   d="$(cd "$(dirname "$1")" && pwd -P)"
-  out="$(ws_ctr run --rm -v "${d}:/a:ro" --entrypoint sh "$WS_IMG" -c "$PROBE_SH" sh "/a/$(basename "$1")" "$UNIVERSAL_MARK")" \
+  out="$(ws_ctr run --rm -v "${d}:/a:ro" --entrypoint sh "$WS_IMG" -c "$PROBE_SH" sh "/a/$(basename "$1")" "$UNIVERSAL_MARK" "$FDROID_MARK")" \
     || nov "Could not run the APK probe container (${WS_IMG})."
   printf '%s\n' "$out" | tail -n1
 }
 
 read_official() {
-  local f pkg vn vc split marks univ signer hash base="" n=0 x
+  local f pkg vn vc split marks univ fdr signer hash base="" n=0 x
   local -a files=() codes=()
   if [[ -d "$BINARY" ]]; then
     while IFS= read -r f; do files+=("$f"); done < <(find "$BINARY" -maxdepth 1 -type f -name '*.apk' | sort)
@@ -169,13 +173,15 @@ read_official() {
   fi
   [[ "${#files[@]}" -gt 0 ]] || inv "No APK found in ${BINARY}"
   for f in "${files[@]}"; do
-    IFS='|' read -r pkg vn vc split marks univ signer hash < <(probe "$f") || true
+    IFS='|' read -r pkg vn vc split marks univ fdr signer hash < <(probe "$f") || true
     [[ -n "$pkg" ]] || nov "Could not read the manifest of $(basename "$f")."
     [[ "$pkg" == "$APP_ID" ]] || inv "Package mismatch: $(basename "$f") is ${pkg}, expected ${APP_ID}."
     if [[ -z "$split" ]]; then
       [[ -z "$base" ]] || inv "More than one base APK in ${BINARY}."
       base="$f" VNAME="$vn" VCODE="$vc" SIGNER="$signer" APP_HASH="$hash" n="$marks"
-      if [[ "$marks" -eq 0 && "$univ" -gt 0 ]]; then OFFICIAL+=("${f}|universal.apk"); else OFFICIAL+=("${f}|base.apk"); fi
+      if [[ "$marks" -eq 0 && "$univ" -gt 0 && "$fdr" -eq 0 ]]; then OFFICIAL+=("${f}|universal.apk")
+      elif [[ "$marks" -eq 0 && "$fdr" -gt 0 && "$univ" -eq 0 ]]; then OFFICIAL+=("${f}|fdroid.apk")
+      else OFFICIAL+=("${f}|base.apk"); fi
     else
       OFFICIAL+=("${f}|split_config.${split#config.}.apk"); codes+=("$(basename "$f")=${vc}")
     fi
@@ -188,8 +194,10 @@ read_official() {
     MODE=split
   elif [[ "${OFFICIAL[0]}" == *"|universal.apk" ]]; then
     MODE=universal
+  elif [[ "${OFFICIAL[0]}" == *"|fdroid.apk" ]]; then
+    MODE=fdroid
   else
-    inv "Not a Play split set or the GitHub universal APK (another store channel?)."
+    inv "Not a Play split set, the GitHub universal APK or the F-Droid APK (another store channel?)."
   fi
 }
 
@@ -215,13 +223,13 @@ if [[ -n "$BINARY" ]]; then
   [[ -z "$VERSION" || "$VERSION" == "$VNAME" ]] || inv "--version ${VERSION} does not match the APK (${VNAME})."
   VERSION="$VNAME"
   [[ "$MODE" != split ]] || check_arch
-  [[ "$MODE" != universal || -z "$ARCH" ]] || ws_warn "--arch ignored: the universal APK holds every ABI."
+  [[ "$MODE" == split || -z "$ARCH" ]] || ws_warn "--arch ignored: the ${MODE} APK holds every ABI."
   ws_info "Input: ${MODE} (${#OFFICIAL[@]} APK(s)), version ${VERSION} (${VCODE})"
 else
-  MODE=universal
+  MODE=universal; [[ "$TYPE" != fdroid ]] || MODE=fdroid
 fi
 [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || inv "Unsafe version string: ${VERSION}"
-CHANNEL=universal; [[ "$MODE" == split ]] && CHANNEL=google
+CHANNEL="$MODE"; [[ "$MODE" == split ]] && CHANNEL=google
 
 ws_workspace gemwallet "$VERSION"
 W="$WS_WORKDIR"
@@ -239,19 +247,20 @@ TAG="$(printf '%s\n' "$tags" | sed -n 's#.*refs/tags/\([^^]*\)$#\1#p' | head -n1
 ws_info "Tag: ${TAG}"
 
 if [[ -z "$BINARY" ]]; then
-  asset="gem_wallet_universal_${VERSION}.apk"
+  asset="gem_wallet_${MODE}_${VERSION}.apk"
   ws_info "Reading the published sha256 of ${asset} (GitHub release API)..."
   ws_fetch "${API_URL}/${TAG}" "${W}/release.json"
   want="$(tr -d ' \n' < "${W}/release.json" | sed 's/{"url":"https:\/\/api\.github\.com\/repos\/[^"]*\/releases\/assets\//\n/g' \
     | grep -F "\"name\":\"${asset}\"" | grep -oE '"digest":"sha256:[0-9a-f]{64}"' | head -n1 | grep -oE '[0-9a-f]{64}' || true)"
   [[ -n "$want" ]] || nov "Release ${TAG} has no ${asset} with a published sha256."
   ws_info "Downloading ${asset} (published sha256 ${want})..."
-  ws_fetch "${RELEASES_URL}/${TAG}/${asset}" "${W}/official/universal.apk" "$want"
-  BINARY="${W}/official/universal.apk"
-  IFS='|' read -r pkg VNAME VCODE _ _ univ SIGNER APP_HASH < <(probe "$BINARY") || true
-  [[ "$pkg" == "$APP_ID" && "${univ:-0}" -gt 0 ]] || nov "Downloaded file is not the ${APP_ID} universal APK."
+  ws_fetch "${RELEASES_URL}/${TAG}/${asset}" "${W}/official/${MODE}.apk" "$want"
+  BINARY="${W}/official/${MODE}.apk"
+  IFS='|' read -r pkg VNAME VCODE _ _ univ fdr SIGNER APP_HASH < <(probe "$BINARY") || true
+  if [[ "$MODE" == fdroid ]]; then mark="${fdr:-0}"; other="${univ:-0}"; else mark="${univ:-0}"; other="${fdr:-0}"; fi
+  [[ "$pkg" == "$APP_ID" && "$mark" -gt 0 && "$other" -eq 0 ]] || nov "Downloaded file is not the ${APP_ID} ${MODE} APK."
   [[ "$VNAME" == "$VERSION" ]] || nov "Downloaded APK is version ${VNAME}, expected ${VERSION}."
-  OFFICIAL=("${BINARY}|universal.apk"); HASHES=("$APP_HASH")
+  OFFICIAL=("${BINARY}|${MODE}.apk"); HASHES=("$APP_HASH")
 fi
 for e in "${OFFICIAL[@]}"; do
   [[ "${e%%|*}" -ef "${W}/official/${e##*|}" ]] || cp "${e%%|*}" "${W}/official/${e##*|}"
@@ -363,10 +372,10 @@ if [[ -n "${FTBFS_NOTE:-}" ]]; then
 fi
 
 if [[ -z "${FTBFS_NOTE:-}" ]]; then
-  if [[ "$CHANNEL" == universal ]]; then
-    artifact="${OUT_DIR}/apk/universal/release/app-universal-release-unsigned.apk"
+  if [[ "$CHANNEL" != google ]]; then
+    artifact="${OUT_DIR}/apk/${CHANNEL}/release/app-${CHANNEL}-release-unsigned.apk"
     [[ -f "$artifact" ]] || nov "The build exited 0 but left no ${artifact#"${W}/"}."
-    cp "$artifact" "${W}/built/universal.apk"
+    cp "$artifact" "${W}/built/${CHANNEL}.apk"
   else
     artifact="${OUT_DIR}/bundle/googleRelease/app-google-release.aab"
     [[ -f "$artifact" ]] || nov "The build exited 0 but left no ${artifact#"${W}/"}."
