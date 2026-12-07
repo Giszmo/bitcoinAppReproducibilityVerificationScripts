@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # veruswallet_build.sh - Verus Desktop (Linux AppImage) Reproducible Build Verifier
-# Version: v0.1.2
+# Version: v0.1.3
 # Last modified by: Danny Garcia, Carol (Buzz), Claude Code
 # Last modified on: 2026-12-07
 # Organization: WalletScrutiny.com
@@ -37,7 +37,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="v0.1.2"
+SCRIPT_VERSION="v0.1.3"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1)" || true
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -368,11 +368,12 @@ EOD
         if tools 'curl -fsSL --max-time 60 -o /w/out/ws-buildlock.sh "$1"' \
             "https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/${BUILDLOCK_REV}/scripts/rb/ws-buildlock.sh" \
             && [[ "$(ws_sha256 "$W/out/ws-buildlock.sh")" == "$BUILDLOCK_SHA256" ]]; then
-            if tools 'bash /w/out/ws-buildlock.sh --out /w/bl-staging --src /w/src --app-id "$1" --version "$2" --platform desktop --commit "$3"' \
+            # --platform as the verification form has it: desktop verifications are linux, windows or macos.
+            if tools 'bash /w/out/ws-buildlock.sh --out /w/bl-staging --src /w/src --app-id "$1" --version "$2" --platform linux --commit "$3"' \
                 "$APP_ID" "$APP_VERSION" "$COMMIT" > "$W/out/build-lock.log" 2>&1 \
                 && grep -q "\"commit\":\"${COMMIT}\"" "$W/bl-staging/build-lock.json" 2>/dev/null; then
                 mv -T "$W/bl-staging" "$W/build-lock"
-                BL_NOTE="build-lock/build-lock.json, sha256 $(ws_sha256 "$W/build-lock/build-lock.json"), lockfiles: $(grep -o '"lockfiles":\[[^]]*\]' "$W/build-lock/build-lock.json" | tr -cd ',' | wc -c | awk '{print $1 + 1}')"
+                BL_NOTE="build-lock/build-lock.json, sha256 $(ws_sha256 "$W/build-lock/build-lock.json"), $(tools 'python3 -c "import json, sys; d = json.load(open(sys.argv[1])); print(\"lockfiles: %d, artifacts: %d\" % (len(d.get(\"lockfiles\") or []), len(d.get(\"artifacts\") or [])))" "$1"' /w/build-lock/build-lock.json 2>/dev/null || echo 'lockfiles: unknown')"
                 ws_ok "$BL_NOTE"
             else ws_warn "No usable build-lock.json; see $W/out/build-lock.log"; fi
         else ws_warn "build-lock skipped: no ws-buildlock.sh with sha256 ${BUILDLOCK_SHA256}"; fi
