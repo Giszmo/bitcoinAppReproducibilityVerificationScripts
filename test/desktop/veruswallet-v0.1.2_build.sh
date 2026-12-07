@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # veruswallet_build.sh - Verus Desktop (Linux AppImage) Reproducible Build Verifier
-# Version: v0.1.1
+# Version: v0.1.2
 # Last modified by: Danny Garcia, Carol (Buzz), Claude Code
 # Last modified on: 2026-12-07
 # Organization: WalletScrutiny.com
@@ -37,7 +37,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="v0.1.1"
+SCRIPT_VERSION="v0.1.2"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1)" || true
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -429,6 +429,17 @@ echo "=== STAGE gui"
   && NODE_OPTIONS=--openssl-legacy-provider yarn run build && rm -rf node_modules )
 echo "=== STAGE plugins"; bash scripts/buildBuiltinPlugins.sh
 echo "=== STAGE app"; yarn install --frozen-lockfile --non-interactive
+# Native addons compiled at install use Node 22's headers (C++17). The official secp256k1 addon.node is the
+# C++20 build against the app's Electron headers (tested 2026-12-07: byte for byte), so each one is rebuilt
+# for the Electron version the lockfile pins, the runtime that loads it.
+echo "=== STAGE native"
+EV="\$(node -p 'require("./node_modules/electron/package.json").version')"
+GYP="\$(dirname "\$(dirname "\$(command -v node)")")/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js"
+find node_modules -path '*/build/Release/*.node' ! -path '*/obj.target/*' | sed 's|/build/Release/[^/]*\$||' | LC_ALL=C sort -u | while IFS= read -r d; do
+  echo "rebuild \$d for Electron \$EV"
+  ( cd "\$d" && node "\$GYP" rebuild --target="\$EV" --dist-url=https://artifacts.electronjs.org/headers/dist )
+  sha256sum "\$d"/build/Release/*.node
+done
 rm -rf assets/bin/linux64 && mkdir -p assets/bin && cp -a /linux64 assets/bin/linux64
 echo "=== STAGE package"; yarn run dist
 ls -l dist
