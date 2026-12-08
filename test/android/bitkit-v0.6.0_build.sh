@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# bitkit-v0.5.0_build.sh - Bitkit (to.bitkit) Android reproducible build verification
-# Version:       v0.5.0
+# bitkit-v0.6.0_build.sh - Bitkit (to.bitkit) Android reproducible build verification
+# Version:       v0.6.0
 # Organization:  WalletScrutiny.com
 # Last modified by: Claude Code for Danny
 # Last modified on: 2026-12-08
 # Project:       https://github.com/synonymdev/bitkit-android
 # DISCLAIMER: provided as-is, without warranty; review before running. CPU, RAM and disk heavy.
-# SUMMARY: per-run image; clones the tag in a container; bundleMainnetRelease; makes with bundletool
+# SUMMARY: per-run image; clones the tag at the official revision; bundleMainnetRelease; makes with bundletool
 # every split the given set holds (ABI, language, density); compares split by split; writes
 # COMPARISON_RESULTS.yaml next to the script. Env GITHUB_TOKEN (read:packages), passed by name only.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_NAME="bitkit-v0.5.0_build.sh"
-SCRIPT_VERSION="v0.5.0"
+SCRIPT_NAME="bitkit-v0.6.0_build.sh"
+SCRIPT_VERSION="v0.6.0"
 SCRIPT_SHA256="$(sha256sum "$(readlink -f "$0")" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
 echo "${SCRIPT_NAME} ${SCRIPT_VERSION} sha256:${SCRIPT_SHA256}"
@@ -598,20 +598,14 @@ DOCKERFILE_END
     ws_ctr build "${bargs[@]}" "${WORK_DIR}" || ws_no_verdict "Build image failed (network, apt or registry?); see the output above."
     ws_ok "Build image ${IMG} ready."
 }
-resolve_git_tag() {
-    local version="$1"
-    local candidates=("v${version}" "${version}")
-    ws_info "Resolving git tag for version ${version}..."
-    for candidate in "${candidates[@]}"; do
-        if ws_ctr run --rm "${IMG}" git ls-remote --tags --exit-code "${REPO_URL}" \
-                "refs/tags/${candidate}" >/dev/null 2>&1; then
-            ws_info "Found tag: ${candidate}"
-            GIT_TAG="${candidate}"
-            return 0
-        fi
-        ws_info "  Tag ${candidate}: not found"
-    done
-    return 1
+resolve_git_tag() {  # the tag at the official revision (v3.2.0 was rc1, Play shipped rc4)
+    local v="$1" t r
+    ws_info "Resolving git tag for version ${v}..."
+    t="$(ws_ctr run --rm "${IMG}" git ls-remote --tags "${REPO_URL}" "v${v}*" "${v}*" 2>/dev/null)" || return 1
+    r="$(container_exec "unzip -p '${OFFICIAL_BASE_APK#"${WORK_DIR}/"}' META-INF/version-control-info.textproto" 2>/dev/null | sed -n 's/^ *revision: "\([0-9a-f]\{40\}\)"$/\1/p')" || true
+    [[ -n "${r}" ]] || ws_no_verdict "No revision in the official base.apk."
+    GIT_TAG="$(awk -v r="${r}" '$1==r{sub("refs/tags/","",$2);sub(/\^\{\}$/,"",$2);print $2;exit}' <<<"${t}")"
+    [[ -n "${GIT_TAG}" ]] || ws_no_verdict "No tag v${v}* or ${v}* at the official revision ${r}."
 }
 prepare() {
     ws_section "PREPARE"
