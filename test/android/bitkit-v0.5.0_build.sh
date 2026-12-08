@@ -1,22 +1,18 @@
 #!/usr/bin/env bash
-# bitkit-v0.4.0_build.sh - Bitkit (to.bitkit) Android reproducible build verification
-# Version:       v0.4.0
+# bitkit-v0.5.0_build.sh - Bitkit (to.bitkit) Android reproducible build verification
+# Version:       v0.5.0
 # Organization:  WalletScrutiny.com
 # Last modified by: Claude Code for Danny
-# Last modified on: 2026-11-28
+# Last modified on: 2026-12-08
 # Project:       https://github.com/synonymdev/bitkit-android
 # DISCLAIMER: provided as-is, without warranty; review before running. CPU, RAM and disk heavy.
-# SUMMARY: builds a per-run image (Ubuntu 22.04 by digest, JDK 17 Zulu, SDK 36, NDK, bundletool);
-# clones the version tag in a container and runs bundleMainnetRelease; makes Play's SDK 32+ splits
-# from a copy of the AAB (sparseEncoding=VARIANT_FOR_SDK_32) with bundletool; compares them split by
-# split with the official Play splits given by --binary; writes COMPARISON_RESULTS.yaml next to the
-# script. GITHUB_TOKEN (read:packages) is needed: the com.synonym AARs come from GitHub Packages. It
-# is read from the environment, passed by name only, and masked (***) in the build output.
-# Library ws-rb-core (#1023); build-lock.json from the Gradle cache (#1000) never changes the verdict.
+# SUMMARY: per-run image; clones the tag in a container; bundleMainnetRelease; makes with bundletool
+# every split the given set holds (ABI, language, density); compares split by split; writes
+# COMPARISON_RESULTS.yaml next to the script. Env GITHUB_TOKEN (read:packages), passed by name only.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_NAME="bitkit-v0.4.0_build.sh"
-SCRIPT_VERSION="v0.4.0"
+SCRIPT_NAME="bitkit-v0.5.0_build.sh"
+SCRIPT_VERSION="v0.5.0"
 SCRIPT_SHA256="$(sha256sum "$(readlink -f "$0")" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
 echo "${SCRIPT_NAME} ${SCRIPT_VERSION} sha256:${SCRIPT_SHA256}"
@@ -88,6 +84,8 @@ BUILT_AAB=""
 GIT_TAG=""
 COMMIT=""
 BUILD_LOCK_FILE=""
+SPLIT_LANGS=""
+SPLIT_DPIS=""
 TOTAL_DIFFS=1
 LEAK_DONE=0
 
@@ -114,40 +112,19 @@ ws_cleanup_hook() {
     else ws_warn "Token scan of ${WORK_DIR} incomplete: check files before sharing them."; fi
 }
 container_exec() {
-    local cmd="$1"
-    ws_ctr run --rm \
-        ${CONTAINER_RUN_EXTRA} \
-        -v "${WORK_DIR}:/work${VOLUME_RW}" \
-        -w /work \
-        "${IMG}" \
-        bash -c "${cmd}"
+    ws_ctr run --rm ${CONTAINER_RUN_EXTRA} -v "${WORK_DIR}:/work${VOLUME_RW}" -w /work "${IMG}" bash -c "$1"
 }
 container_sha256() {
-    local file_path="$1"
-    ws_ctr run --rm \
-        -v "$(dirname "${file_path}"):/data${VOLUME_RO}" \
-        "${IMG}" \
-        bash -c "sha256sum /data/$(basename "${file_path}") | awk '{print \$1}'"
+    ws_ctr run --rm -v "$(dirname "$1"):/data${VOLUME_RO}" "${IMG}" \
+        bash -c "sha256sum /data/$(basename "$1") | awk '{print \$1}'"
 }
 container_signer() {
-    local apk_path="$1"
-    ws_ctr run --rm \
-        -v "$(dirname "${apk_path}"):/apk${VOLUME_RO}" \
-        "${IMG}" \
-        bash -c "apksigner verify --print-certs /apk/$(basename "${apk_path}") 2>/dev/null \
+    ws_ctr run --rm -v "$(dirname "$1"):/apk${VOLUME_RO}" "${IMG}" \
+        bash -c "apksigner verify --print-certs /apk/$(basename "$1") 2>/dev/null \
                  | grep 'Signer #1 certificate SHA-256' | awk '{print \$6}'" || echo "unknown"
 }
-container_aapt_version() {
-    local apk_path="$1"
-    local field="$2"
-    local apk_dir apk_name
-    apk_dir="$(dirname "${apk_path}")"
-    apk_name="$(basename "${apk_path}")"
-    ws_ctr run --rm \
-        -v "${apk_dir}:/apk${VOLUME_RO}" \
-        -e "APK_NAME=${apk_name}" \
-        -e "FIELD=${field}" \
-        "${IMG}" \
+container_aapt_version() {  # $1 APK, $2 field
+    ws_ctr run --rm -v "$(dirname "$1"):/apk${VOLUME_RO}" -e "APK_NAME=$(basename "$1")" -e "FIELD=$2" "${IMG}" \
         bash -c 'aapt dump badging "/apk/${APK_NAME}" 2>/dev/null \
             | sed -n "s/.*${FIELD}='"'"'\([^'"'"']*\)'"'"'.*/\1/p" | head -n1' 2>/dev/null || true
 }
@@ -173,18 +150,17 @@ find_base_apk() {  # $1 = directory
         [[ -f "${f}" ]] && { echo "${f}"; return; }
     done
 }
-create_device_spec() {
-    local output_path="$1"
-    local arch="$2"
-    cat > "${output_path}" <<EOF
-{
-  "supportedAbis": ["${arch}"],
-  "screenDensity": 480,
-  "sdkVersion": 36,
-  "supportedLocales": ["en"]
+dpi_value() {
+    case "$1" in ldpi) echo 120 ;; mdpi) echo 160 ;; tvdpi) echo 213 ;; hdpi) echo 240 ;;
+        xhdpi) echo 320 ;; xxhdpi) echo 480 ;; xxxhdpi) echo 640 ;; *) return 1 ;; esac
 }
-EOF
-    ws_info "device-spec.json created (arch=${arch}, screenDensity=480, sdkVersion=36, supportedLocales=[en])"
+# $1 path, $2 density name: --arch, that density, sdk 36 and every language split given (else en).
+create_device_spec() {
+    local l locs="" dpi; dpi="$(dpi_value "$2")"
+    for l in ${SPLIT_LANGS:-en}; do locs+="${locs:+, }\"${l}\""; done
+    printf '{"supportedAbis": ["%s"], "screenDensity": %s, "sdkVersion": 36, "supportedLocales": [%s]}\n' \
+        "${ARCH}" "${dpi}" "${locs}" > "$1"
+    ws_info "Device spec $2: $(cat "$1")"
 }
 write_java_tools() {
     mkdir -p "${WORK_DIR}/tools"
@@ -246,48 +222,33 @@ held { buf = buf "\n" $0; if (++n == 3) { if (ok(buf)) { print buf > out; held =
 END { flush() }
 AEOF
 }
+# $1 AAB, $2 output dir: one bundletool run per density split given (xxhdpi if none); the
+# splits land in $2/splits under Play names, first run wins for those all runs make.
 extract_split_apks_from_aab() {
-    local aab_path="$1"
-    local device_spec_path="$2"
-    local output_dir="$3"
-    mkdir -p "${output_dir}"
-    local aab_rel device_spec_rel apks_rel output_rel
-    aab_rel="${aab_path#"${WORK_DIR}/"}"
-    device_spec_rel="${device_spec_path#"${WORK_DIR}/"}"
-    apks_rel="built-splits.apks"
-    output_rel="${output_dir#"${WORK_DIR}/"}"
-    # Google Play serves SDK 32+ devices a variant with sparse resource encoding even when the
-    # AAB's BundleConfig does not ask for it. bundletool makes the same variant only when the
-    # config says VARIANT_FOR_SDK_32, so set that on a COPY of the AAB (nothing else changes).
+    local aab_rel="${1#"${WORK_DIR}/"}" out="$2" dpi f n r
+    mkdir -p "${out}/splits"
+    # Play serves SDK 32+ devices a sparse-encoded variant; bundletool makes it only when
+    # BundleConfig says VARIANT_FOR_SDK_32, so set that on a COPY of the AAB.
     ws_info "Setting BundleConfig sparseEncoding=VARIANT_FOR_SDK_32 on a copy of the AAB (Play's SDK 32+ variant)..."
     write_java_tools
     ws_ctr run --rm ${CONTAINER_RUN_EXTRA} -v "${WORK_DIR}:/work${VOLUME_RW}" -w /work "${IMG}" \
         java -cp /usr/local/lib/bundletool.jar tools/SetSparse.java "${aab_rel}" built-sdk32.aab
-    aab_rel="built-sdk32.aab"
-    ws_info "Running bundletool ${BUNDLETOOL_VERSION} to extract split APKs from ${aab_rel}..."
-    ws_ctr run --rm \
-        ${CONTAINER_RUN_EXTRA} \
-        -v "${WORK_DIR}:/work${VOLUME_RW}" \
-        -w /work \
-        "${IMG}" \
-        bash -c "
-            set -euo pipefail
-            java -jar /usr/local/lib/bundletool.jar build-apks \
-                --bundle='${aab_rel}' \
-                --output='${apks_rel}' \
-                --device-spec='${device_spec_rel}' \
-                --mode=default \
-                --overwrite 2>&1
-            mkdir -p '${output_rel}'
-            unzip -qq -o '${apks_rel}' -d '${output_rel}' 2>&1
-            chmod -R a+rwX '${output_rel}' 2>/dev/null || true
-        "
-    local f n d="${output_dir}/splits"
-    for f in "${d}"/base-*.apk; do  # bundletool names -> Play names
-        [[ -f "${f}" ]] || continue
-        n="$(canonicalize_split_apk_name "$(basename "${f}")")"
-        mv "${f}" "${d}/${n}"
-        ws_info "Built split: $(basename "${f}") -> ${n}"
+    for dpi in ${SPLIT_DPIS:-xxhdpi}; do
+        create_device_spec "${WORK_DIR}/device-spec-${dpi}.json" "${dpi}"
+        r="${out#"${WORK_DIR}/"}/run-${dpi}"
+        ws_info "Running bundletool ${BUNDLETOOL_VERSION} build-apks (${dpi})..."
+        container_exec "set -euo pipefail
+            java -jar /usr/local/lib/bundletool.jar build-apks --bundle=built-sdk32.aab --output='built-${dpi}.apks' \
+                --device-spec='device-spec-${dpi}.json' --mode=default --overwrite 2>&1
+            mkdir -p '${r}' && unzip -qq -o 'built-${dpi}.apks' -d '${r}' 2>&1
+            chmod -R a+rwX '${r}' 2>/dev/null || true"
+        for f in "${WORK_DIR}/${r}"/splits/base-*.apk; do  # bundletool names -> Play names
+            [[ -f "${f}" ]] || continue
+            n="$(canonicalize_split_apk_name "$(basename "${f}")")"
+            [[ -e "${out}/splits/${n}" ]] && continue
+            mv "${f}" "${out}/splits/${n}"
+            ws_info "Built split: $(basename "${f}") -> ${n}"
+        done
     done
 }
 unzip_apk_in_container() {
@@ -695,6 +656,7 @@ SEOF
         OFFICIAL_BASE_APK="${OFFICIAL_APK}"
     else
         OFFICIAL_APK="${off}/$(canonicalize_split_apk_name "$(basename "${APK_INPUT}")")"
+        [[ "${OFFICIAL_APK##*/}" =~ ^(base|split_config\..+)\.apk$ ]] || ws_invalid "${OFFICIAL_APK##*/} is no Play split (base.apk, split_config.*.apk); GitHub APKs are not handled here."
         OFFICIAL_BASE_APK="${OFFICIAL_APK}"
         f="$(find_base_apk "$(dirname "${APK_INPUT}")" || true)"
         if [[ -n "${f}" && "${OFFICIAL_APK##*/}" != base.apk ]]; then
@@ -726,8 +688,17 @@ SEOF
         WS_WORKDIR="${f}" WORK_DIR="${f}"
         ws_info "Work directory: ${WORK_DIR}"
     fi
+    # Build every split given: each language and density split goes into a device spec.
+    for f in "${WORK_DIR}"/official-split-apks/split_config.*.apk; do
+        [[ -f "${f}" ]] || continue
+        n="${f##*/split_config.}"; n="${n%.apk}"
+        if [[ "${n}" =~ ^(arm64_v8a|armeabi_v7a|x86_64|x86)$ ]]; then :
+        elif dpi_value "${n}" >/dev/null; then SPLIT_DPIS+=" ${n}"
+        elif [[ "${n}" =~ ^[a-z]{2,3}$ ]]; then SPLIT_LANGS+=" ${n}"
+        else ws_warn "split_config.${n}.apk: unknown split kind; a difference unless bundletool makes it."; fi
+    done
     ws_ok "Package ${pkg}, ABI split ${abi:-none} (--arch ${ARCH}), version ${VERSION}"
-    create_device_spec "${WORK_DIR}/device-spec.json" "${ARCH}"
+    ws_info "Splits to build: languages${SPLIT_LANGS:- en (none given)}; densities${SPLIT_DPIS:- xxhdpi (none given)}"
 }
 build() {
     ws_section "BUILD"
@@ -774,27 +745,13 @@ build() {
 {\"project_info\": {\"project_number\": \"783092706332\",\"project_id\": \"bitkit-prod\",\"storage_bucket\": \"bitkit-prod.firebasestorage.app\"},\"client\": [{\"client_info\": {\"mobilesdk_app_id\": \"1:783092706332:android:1bc9125e3a0db5d3b703d9\",\"android_client_info\": {\"package_name\": \"to.bitkit\"}},\"api_key\": [{\"current_key\": \"AIzaSyDIdnCadyHRiBAwYaJHTcXh5gaK0kJbKLc\"}],\"services\": {\"appinvite_service\": {\"other_platform_oauth_client\": []}}}],\"configuration_version\": \"1\"}
 GSEOF
             echo '[INFO] google-services.json written for mainnetRelease flavor.'
-            keytool -genkeypair \
-                -keystore /workspace/debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname 'CN=Debug,O=Debug,C=US' \
-                -noprompt 2>/dev/null
+            keytool -genkeypair -keystore /workspace/debug.keystore -storepass android -alias androiddebugkey \
+                -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Debug,O=Debug,C=US' -noprompt 2>/dev/null
             echo '[INFO] Debug keystore generated at /workspace/debug.keystore.'
             echo '[INFO] Running bundleMainnetRelease...'
-            ./gradlew bundleMainnetRelease \
-                --no-build-cache \
-                --no-configuration-cache \
-                --gradle-user-home /workspace/.gradle \
-                -Pandroid.injected.signing.store.file=/workspace/debug.keystore \
-                -Pandroid.injected.signing.store.password=android \
-                -Pandroid.injected.signing.key.alias=androiddebugkey \
-                -Pandroid.injected.signing.key.password=android \
-                2>&1
+            ./gradlew bundleMainnetRelease --no-build-cache --no-configuration-cache --gradle-user-home /workspace/.gradle \
+                -Pandroid.injected.signing.store.file=/workspace/debug.keystore -Pandroid.injected.signing.store.password=android \
+                -Pandroid.injected.signing.key.alias=androiddebugkey -Pandroid.injected.signing.key.password=android 2>&1
             echo '[INFO] Build complete.'
             chmod -R a+rwX /workspace 2>/dev/null || true
         " || rc=$?
@@ -846,10 +803,7 @@ extract_and_compare() {
     ws_section "EXTRACT AND COMPARE"
     TOTAL_DIFFS=0
     local built_splits_dir="${WORK_DIR}/built-split-apks"
-    extract_split_apks_from_aab \
-        "${BUILT_AAB}" \
-        "${WORK_DIR}/device-spec.json" \
-        "${built_splits_dir}"
+    extract_split_apks_from_aab "${BUILT_AAB}" "${built_splits_dir}"
     local official_splits_dir="${WORK_DIR}/official-split-apks"
     local compared=0
     while IFS= read -r official_apk; do
@@ -862,7 +816,7 @@ extract_and_compare() {
             compare_apks "${official_apk}" "${built_split}" "${split_label}"
             compared=$(( compared + 1 ))
         else
-            ws_warn "No matching built split for: ${split_name} — skipping comparison"
+            ws_warn "No built split for ${split_name}: counted as a difference"
             ws_info "  Built splits:"
             find "${built_splits_dir}" -name "*.apk" 2>/dev/null \
                 | while IFS= read -r f; do echo "    $(basename "${f}")"; done
@@ -885,7 +839,7 @@ result() {
     fi
     print_results_block "${verdict}"
     ws_write_yaml "${verdict}" "bundleMainnetRelease, JDK 17 Zulu, AGP 9.3.0, NDK ${NDK_VERSION}, bundletool ${BUNDLETOOL_VERSION}.
-device-spec: ${ARCH}, screenDensity=480, sdkVersion=36. Tag ${GIT_TAG}, commit ${COMMIT}.
+device-spec: ${ARCH}, sdkVersion=36, densities${SPLIT_DPIS:- xxhdpi}, locales${SPLIT_LANGS:- en}. Tag ${GIT_TAG}, commit ${COMMIT}.
 Rust AARs (bitkit-core, ldk-node, vss-client) from GitHub Packages at pinned versions.
 google-services.json injected from base.apk public values.
 Splits made from a copy of the AAB with BundleConfig sparseEncoding=VARIANT_FOR_SDK_32 (Play's SDK 32+ variant).
