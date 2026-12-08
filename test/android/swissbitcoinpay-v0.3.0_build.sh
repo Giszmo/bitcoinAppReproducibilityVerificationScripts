@@ -326,13 +326,15 @@ ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8
 RUN apt-get update && apt-get install -y --no-install-recommends git unzip zip curl ca-certificates binutils python3 && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/jdk.tgz "${JDK_URL}" && echo "${JDK_SHA256}  /tmp/jdk.tgz" | sha256sum -c - \\
  && mkdir -p /opt/jdk17 && tar -xzf /tmp/jdk.tgz -C /opt/jdk17 --strip-components=1 && rm /tmp/jdk.tgz
-ENV JAVA_HOME=/opt/jdk17 ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk
-ENV PATH=/opt/jdk17/bin:/opt/android-sdk/cmdline-tools/latest/bin:\${PATH}
-RUN mkdir -p /opt/android-sdk/cmdline-tools && curl -fsSL -o /tmp/ct.zip "${CT_URL}" && echo "${CT_SHA256}  /tmp/ct.zip" | sha256sum -c - \\
- && unzip -q /tmp/ct.zip -d /opt/android-sdk/cmdline-tools && mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest && rm /tmp/ct.zip
+ENV JAVA_HOME=/opt/jdk17 ANDROID_HOME=/home/expo/Android/Sdk ANDROID_SDK_ROOT=/home/expo/Android/Sdk
+ENV PATH=/opt/jdk17/bin:/home/expo/Android/Sdk/cmdline-tools/latest/bin:\${PATH}
+RUN mkdir -p /home/expo/Android/Sdk/cmdline-tools && curl -fsSL -o /tmp/ct.zip "${CT_URL}" && echo "${CT_SHA256}  /tmp/ct.zip" | sha256sum -c - \\
+ && unzip -q /tmp/ct.zip -d /home/expo/Android/Sdk/cmdline-tools && mv /home/expo/Android/Sdk/cmdline-tools/cmdline-tools /home/expo/Android/Sdk/cmdline-tools/latest && rm /tmp/ct.zip
+# The SDK sits where EAS's Android images have it (ANDROID_HOME=/home/expo/Android/Sdk): the NDK's
+# path goes into each native library's build ID.
 # sdkmanager checks each package against Google's index. The SDK stays writable: Gradle installs the
 # NDK, CMake and platforms the generated project names (listed in the build log).
-RUN yes | sdkmanager --licenses >/dev/null && sdkmanager "platform-tools" "build-tools;36.0.0" >/dev/null && chmod -R a+rwX /opt/android-sdk
+RUN yes | sdkmanager --licenses >/dev/null && sdkmanager "platform-tools" "build-tools;36.0.0" >/dev/null && chmod -R a+rwX /home/expo/Android/Sdk
 COPY apktool.jar bundletool.jar /opt/
 RUN mkdir -p ${EAS_DIR} && chmod -R 0777 /home/expo
 EOF
@@ -346,9 +348,10 @@ rc=0
 if [[ "$MODE" == play ]]; then
   # EAS Build, profile production (eas.json): APP_VARIANT=production, its GRADLE_OPTS, the EAS
   # environment's values, EAS_BUILD and the commit EAS sets; npm ci, expo prebuild, :app:bundleRelease
-  # in EAS's working directory.
+  # in EAS's working directory, Gradle's home where EAS has it (the native libraries embed its path;
+  # Java would take the home from the passwd entry, not $HOME).
   # shellcheck disable=SC2046
-  ctr build "${W}/build.log" $(ws_user_flags) -e HOME=/home/expo "${ENVV[@]}" -e APP_VARIANT=production \
+  ctr build "${W}/build.log" $(ws_user_flags) -e HOME=/home/expo -e GRADLE_USER_HOME=/home/expo/.gradle "${ENVV[@]}" -e APP_VARIANT=production \
     -e EAS_BUILD=true -e EAS_BUILD_PLATFORM=android -e EAS_BUILD_PROFILE=production -e "EAS_BUILD_GIT_COMMIT_HASH=${COMMIT}" \
     -e 'GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" -Dorg.gradle.parallel=true -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2' \
     -v "${W}/src:${EAS_DIR}" -v "${W}/gradle:/home/expo/.gradle" -v "${W}/built:/out" -w "$EAS_DIR" --entrypoint bash "$TOOLS_IMG" -c '
@@ -458,10 +461,10 @@ else
   # Pair by each APK's split attribute, never by file name.
   declare -A BUILT_OF=()
   for b in "${W}"/built/r-*/splits/*.apk; do
-    IFS='|' read -r _ _ _ sp _ < <(probe "$b") || true; BUILT_OF["${sp#config.}"]="${b#"${W}"/}"
+    IFS='|' read -r _ _ _ sp _ < <(probe "$b") || true; sp="${sp#config.}"; BUILT_OF["${sp:-base}"]="${b#"${W}"/}"
   done
   for f in "${OFFICIAL[@]}"; do
-    c="${SPLIT_OF[$f]}"; m="${BUILT_OF[$c]:-}"
+    c="${SPLIT_OF[$f]}"; m="${BUILT_OF[${c:-base}]:-}"
     [[ -n "$m" ]] || ws_warn "${f##*/} (split '${c:-base}'): no built counterpart, counted as a difference."
     echo "official/${f##*/}|${m}" >> "${W}/cmp/pairs.txt"
   done
