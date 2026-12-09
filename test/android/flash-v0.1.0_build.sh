@@ -280,6 +280,21 @@ else
   [[ -z "$ARCH" || "$ARCH" == "$gabi" ]] || inv "--arch ${ARCH} but the given APK is ${gabi}."
   ARCH="$gabi" SRC="GitHub release APK (${gabi})"
 fi
+GH_NOTE=""
+if [[ "$MODE" == github && -n "$BINARY" ]]; then
+  # C12: the given file against GitHub's published sha256 of app-<abi>-release.apk.
+  for t in "android/v${VNAME}" "v${VNAME}-beta"; do
+    ws_dl "${API_URL}/${t}" "${W:-.}/.release.$$" 2>/dev/null || continue
+    want="$(tr -d ' \n' < "${W:-.}/.release.$$" | sed 's/{"url":"https:\/\/api\.github\.com\/repos\/[^"]*\/releases\/assets\//\n/g' \
+      | grep -F "\"name\":\"app-${ARCH}-release.apk\"" | grep -oE '"digest":"sha256:[0-9a-f]{64}"' | grep -oE '[0-9a-f]{64}' || true)"
+    [[ -z "$want" ]] || { [[ "$want" == "$APP_HASH" ]] && GH_NOTE="It matches the sha256 GitHub publishes for app-${ARCH}-release.apk of release ${t}." \
+      || GH_NOTE="It does NOT match the sha256 GitHub publishes for app-${ARCH}-release.apk of release ${t} (${want})."; }
+    break
+  done
+  rm -f "${W:-.}/.release.$$"
+  GH_NOTE="${GH_NOTE:-Not checked against GitHub: no release with a published sha256 for app-${ARCH}-release.apk found.}"
+  ws_info "Given APK: ${GH_NOTE}"
+fi
 [[ -z "$VERSION" || "$VERSION" == "$VNAME" ]] || inv "--version ${VERSION} does not match the APK (${VNAME})."
 VERSION="$VNAME"
 ws_info "Official: ${SRC}, ${VNAME} (${VCODE}), ${ARCH}, minSdk ${MINSDK}, signer ${SIGNER:-unknown}"
@@ -362,6 +377,8 @@ ctr clone "${W}/clone.log" $(ws_user_flags) -e HOME=/tmp -v "${W}:/w" -w /w --en
   git checkout -q "$r" || exit 10
   grep -qE "^ +versionCode $c\$" android/app/build.gradle && grep -qE "^ +versionName \"$v\"\$" android/app/build.gradle || exit 22
   git rev-parse HEAD > ../commit.txt; echo "$how" > ../how.txt
+  git log --format= -p HEAD -- app/types/declaration.d.ts .env.example | grep -oE "^[+-] *export const [A-Z][A-Z0-9_]*|^[+-]#? *[A-Z][A-Z0-9_]*=" \
+    | grep -oE "[A-Z][A-Z0-9_]{2,}" | sort -u > ../env-declared.txt
   if git rev-parse -q --verify "refs/tags/android/v$v^{commit}" >/dev/null; then
     d="$(git diff --name-only "android/v$v" HEAD -- . ":(exclude)ios" | paste -sd" " -)"
     [ "$d" = android/app/build.gradle ] && echo "Outside ios/ it is tag android/v$v plus the version bump." > ../tree.txt \
@@ -384,6 +401,11 @@ COMMIT="$(cat "${W}/commit.txt" 2>/dev/null || true)" REV_HOW="$(cat "${W}/how.t
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || nov "Could not read the commit of the revision."
 TAG="android/v${VERSION}-${VCODE}"
 ws_ok "Commit ${COMMIT} (${REV_HOW}). ${TREE_NOTE}"
+# Every .env key read from the APK must be one upstream's @env declaration (app/types/declaration.d.ts)
+# or .env.example names, at this revision or before: a library's ALL_CAPS string is not a .env line.
+for k in ${ENV_KEYS//,/}; do
+  grep -qxF "$k" "${W}/env-declared.txt" 2>/dev/null || nov "string/${k} is not a key upstream's declaration.d.ts or .env.example ever named: not a .env value; update the script."
+done
 # android-deploy.yml at that revision writes gradle.properties; its secrets become a throwaway key.
 WF="${W}/src/.github/workflows/android-deploy.yml"
 sed -n '/cat > android\/gradle.properties << .EOF./,/^ *EOF$/p' "$WF" 2>/dev/null | sed '1d;$d;s/^ *//' \
@@ -598,8 +620,8 @@ n_acc="$(wc -l < "${W}/cmp/accepted.txt" || true)"
 results "$verdict"
 if [[ "$MODE" == play ]]; then how="fastlane's beta lane rebuilt (yarn install --frozen-lockfile, ./gradlew bundleRelease); every given split rendered with bundletool 1.18.3 and paired by its split attribute"
 else how="android-deploy.yml's APK step rebuilt (yarn install --frozen-lockfile, ./gradlew assembleRelease), app-${ARCH}-release.apk"; fi
-ws_write_yaml "$verdict" "Flash ${VERSION} (${VCODE}) ${SRC} vs ${REV_HOW}, commit ${COMMIT}.${TREE_NOTE:+ ${TREE_NOTE}}
-Build: ${how}; the runner's paths, Node 24.23.0, Zulu JDK 17.0.20.1. Read from the official APK and written as android-deploy.yml does: .env (react-native-config resources: ${ENV_KEYS}); google-services.json (${GS_NAMES}). gradle.properties from the workflow, its secrets and the keystore replaced by a throwaway key (signature only).
+ws_write_yaml "$verdict" "Flash ${VERSION} (${VCODE}) ${SRC} vs ${REV_HOW}, commit ${COMMIT}.${TREE_NOTE:+ ${TREE_NOTE}}${GH_NOTE:+ ${GH_NOTE}}
+Build: ${how}; the runner's paths, Node 24.23.0, Zulu JDK 17.0.20.1. Read from the official APK, where they are public string resources, and written as android-deploy.yml does: .env (react-native-config, keys checked against upstream's @env declaration: ${ENV_KEYS}); google-services.json (${GS_NAMES}). gradle.properties from the workflow, its secrets and the keystore replaced by a throwaway key (signature only).
 Not rebuilt from source (C11): prebuilt native libraries ${PREBUILT:-none}.
 Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(cut -d' ' -f2- "${W}/cmp/counted.txt" | head -n5 | paste -sd';' -)")$([[ -s "${W}/cmp/res-diff.txt" ]] && echo ". Decoded resources: $(head -n4 "${W}/cmp/res-diff.txt" | sed 's/^[^:]*: //' | paste -sd' ' -)"). Accepted (WS #574): ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match)." "${HASHES[@]}"
 [[ "$verdict" == reproducible ]] && exit 0
