@@ -427,8 +427,10 @@ ws_section "BUILD (${MODE}: $([[ "$MODE" == play ]] && echo "fastlane beta lane,
 rc=0
 # The runner's layout: checkout at SRC_DIR, HOME=/home/runner, CI and GITHUB_ACTIONS set; yarn
 # install --frozen-lockfile, then Gradle in android/ as fastlane (bundle, Release) or the APK step runs it.
+# Gradle's home set by name: Java takes the home from the passwd entry, not $HOME, and the prefab
+# header paths under it end up in the native libraries.
 # shellcheck disable=SC2046
-ctr build "${W}/build.log" $(ws_user_flags) -e HOME=/home/runner -e CI=true -e GITHUB_ACTIONS=true \
+ctr build "${W}/build.log" $(ws_user_flags) -e HOME=/home/runner -e GRADLE_USER_HOME=/home/runner/.gradle -e CI=true -e GITHUB_ACTIONS=true \
   -v "${W}/src:${SRC_DIR}" -v "${W}/gradle:/home/runner/.gradle" -v "${W}/built:/out" -w "$SRC_DIR" --entrypoint bash "$TOOLS_IMG" -c '
   set -eu
   echo "node $(node --version), yarn $(yarn --version), $(java -version 2>&1 | head -n1)"
@@ -438,7 +440,8 @@ ctr build "${W}/build.log" $(ws_user_flags) -e HOME=/home/runner -e CI=true -e G
   cd android && ./gradlew "$1" --no-daemon --stacktrace || exit 33
   if [ "$1" = bundleRelease ]; then cp app/build/outputs/bundle/release/app-release.aab /out/
   else cp app/build/outputs/apk/release/*.apk /out/; fi
-  cd .. && find . -path "*/intermediates/cxx/*" -name "*.so" -printf "%f\n" | sort -u > /out/from-source.txt
+  cd .. && find . -path "*/.cxx/*" -name build.ninja -exec grep -ohE "^build [^ :]+\.so: [A-Z_]*SHARED_LIBRARY_LINKER" {} + \
+    | sed -E "s/^build ([^ :]+): .*/\1/; s#.*/##" | sort -u > /out/from-source.txt
   echo "SDK after the build: $(cd "$ANDROID_HOME" && ls -d build-tools/* platforms/* ndk/* cmake/* 2>/dev/null | paste -sd" " -)"' sh "$TASK" || rc=$?
 ftbfs_note=""
 if [[ "$rc" -ne 0 ]]; then
@@ -609,7 +612,7 @@ for o in "${W}"/cmp/dec/*_o; do
   [[ -d "$o/res" && -d "${o%_o}_b/res" ]] && diff -r "$o/res" "${o%_o}_b/res" | grep -E '^[<>]' | sed -E "s/^< +/official /; s/^> +/built /; s|^|${o##*/}: |" >> "${W}/cmp/res-diff.txt" || true
 done
 ws_diff_preview "${W}/cmp/res-diff.txt"
-# C11: native libraries in the official APK(s) that no CMake/ndk-build step of this build compiled.
+# C11: native libraries in the official APK(s) that no CMake target of this build linked.
 PREBUILT="$(grep -vxF -f "${W}/built/from-source.txt" "${W}/cmp/so.txt" 2>/dev/null | paste -sd' ' - || true)"
 [[ -s "${W}/cmp/so.txt" ]] && ws_info "C11: prebuilt native libraries, not rebuilt from source: ${PREBUILT:-none}"
 
