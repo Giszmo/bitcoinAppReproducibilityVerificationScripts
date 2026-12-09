@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
-# bitkit-v0.4.0_build.sh - Bitkit (to.bitkit) Android reproducible build verification
-# Version:       v0.4.0
+# bitkit-v0.7.0_build.sh - Bitkit (to.bitkit) Android reproducible build verification
+# Version:       v0.7.0
 # Organization:  WalletScrutiny.com
 # Last modified by: Claude Code for Danny
-# Last modified on: 2026-11-28
+# Last modified on: 2026-12-09
 # Project:       https://github.com/synonymdev/bitkit-android
 # DISCLAIMER: provided as-is, without warranty; review before running. CPU, RAM and disk heavy.
-# SUMMARY: builds a per-run image (Ubuntu 22.04 by digest, JDK 17 Zulu, SDK 36, NDK, bundletool);
-# clones the version tag in a container and runs bundleMainnetRelease; makes Play's SDK 32+ splits
-# from a copy of the AAB (sparseEncoding=VARIANT_FOR_SDK_32) with bundletool; compares them split by
-# split with the official Play splits given by --binary; writes COMPARISON_RESULTS.yaml next to the
-# script. GITHUB_TOKEN (read:packages) is needed: the com.synonym AARs come from GitHub Packages. It
-# is read from the environment, passed by name only, and masked (***) in the build output.
-# Library ws-rb-core (#1023); build-lock.json from the Gradle cache (#1000) never changes the verdict.
+# SUMMARY: per-run image; clones the tag at the official revision; BREEZ_API_KEY from the official APK.
+# Play split set: bundleMainnetRelease, bundletool makes every split it holds, compared split by split.
+# GitHub APK: assembleMainnetRelease, compared with the built APK of the same ABI (or universal).
+# Writes COMPARISON_RESULTS.yaml next to the script. Env GITHUB_TOKEN (read:packages), passed by name only.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_NAME="bitkit-v0.4.0_build.sh"
-SCRIPT_VERSION="v0.4.0"
+SCRIPT_NAME="bitkit-v0.7.0_build.sh"
+SCRIPT_VERSION="v0.7.0"
 SCRIPT_SHA256="$(sha256sum "$(readlink -f "$0")" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
 echo "${SCRIPT_NAME} ${SCRIPT_VERSION} sha256:${SCRIPT_SHA256}"
@@ -72,6 +69,7 @@ readonly BUILDLOCK_SHA256="fc1d41a45cd1fb455edab9478078c827937761c85966272f44879
 IMG="localhost/ws-bitkit:${WS_RUN_ID}"
 VERSION=""
 ARCH=""
+GH=""  # GitHub APK: its ABI or universal; empty for a Play split set
 APK_INPUT=""
 INPUT_IS_DIR=false
 INPUT_IS_ZIP=false
@@ -88,6 +86,8 @@ BUILT_AAB=""
 GIT_TAG=""
 COMMIT=""
 BUILD_LOCK_FILE=""
+SPLIT_LANGS=""
+SPLIT_DPIS=""
 TOTAL_DIFFS=1
 LEAK_DONE=0
 
@@ -114,40 +114,19 @@ ws_cleanup_hook() {
     else ws_warn "Token scan of ${WORK_DIR} incomplete: check files before sharing them."; fi
 }
 container_exec() {
-    local cmd="$1"
-    ws_ctr run --rm \
-        ${CONTAINER_RUN_EXTRA} \
-        -v "${WORK_DIR}:/work${VOLUME_RW}" \
-        -w /work \
-        "${IMG}" \
-        bash -c "${cmd}"
+    ws_ctr run --rm ${CONTAINER_RUN_EXTRA} -v "${WORK_DIR}:/work${VOLUME_RW}" -w /work "${IMG}" bash -c "$1"
 }
 container_sha256() {
-    local file_path="$1"
-    ws_ctr run --rm \
-        -v "$(dirname "${file_path}"):/data${VOLUME_RO}" \
-        "${IMG}" \
-        bash -c "sha256sum /data/$(basename "${file_path}") | awk '{print \$1}'"
+    ws_ctr run --rm -v "$(dirname "$1"):/data${VOLUME_RO}" "${IMG}" \
+        bash -c "sha256sum /data/$(basename "$1") | awk '{print \$1}'"
 }
 container_signer() {
-    local apk_path="$1"
-    ws_ctr run --rm \
-        -v "$(dirname "${apk_path}"):/apk${VOLUME_RO}" \
-        "${IMG}" \
-        bash -c "apksigner verify --print-certs /apk/$(basename "${apk_path}") 2>/dev/null \
+    ws_ctr run --rm -v "$(dirname "$1"):/apk${VOLUME_RO}" "${IMG}" \
+        bash -c "apksigner verify --print-certs /apk/$(basename "$1") 2>/dev/null \
                  | grep 'Signer #1 certificate SHA-256' | awk '{print \$6}'" || echo "unknown"
 }
-container_aapt_version() {
-    local apk_path="$1"
-    local field="$2"
-    local apk_dir apk_name
-    apk_dir="$(dirname "${apk_path}")"
-    apk_name="$(basename "${apk_path}")"
-    ws_ctr run --rm \
-        -v "${apk_dir}:/apk${VOLUME_RO}" \
-        -e "APK_NAME=${apk_name}" \
-        -e "FIELD=${field}" \
-        "${IMG}" \
+container_aapt_version() {  # $1 APK, $2 field
+    ws_ctr run --rm -v "$(dirname "$1"):/apk${VOLUME_RO}" -e "APK_NAME=$(basename "$1")" -e "FIELD=$2" "${IMG}" \
         bash -c 'aapt dump badging "/apk/${APK_NAME}" 2>/dev/null \
             | sed -n "s/.*${FIELD}='"'"'\([^'"'"']*\)'"'"'.*/\1/p" | head -n1' 2>/dev/null || true
 }
@@ -173,18 +152,17 @@ find_base_apk() {  # $1 = directory
         [[ -f "${f}" ]] && { echo "${f}"; return; }
     done
 }
-create_device_spec() {
-    local output_path="$1"
-    local arch="$2"
-    cat > "${output_path}" <<EOF
-{
-  "supportedAbis": ["${arch}"],
-  "screenDensity": 480,
-  "sdkVersion": 36,
-  "supportedLocales": ["en"]
+dpi_value() {
+    case "$1" in ldpi) echo 120 ;; mdpi) echo 160 ;; tvdpi) echo 213 ;; hdpi) echo 240 ;;
+        xhdpi) echo 320 ;; xxhdpi) echo 480 ;; xxxhdpi) echo 640 ;; *) return 1 ;; esac
 }
-EOF
-    ws_info "device-spec.json created (arch=${arch}, screenDensity=480, sdkVersion=36, supportedLocales=[en])"
+# $1 path, $2 density name: --arch, that density, sdk 36 and every language split given (else en).
+create_device_spec() {
+    local l locs="" dpi; dpi="$(dpi_value "$2")"
+    for l in ${SPLIT_LANGS:-en}; do locs+="${locs:+, }\"${l}\""; done
+    printf '{"supportedAbis": ["%s"], "screenDensity": %s, "sdkVersion": 36, "supportedLocales": [%s]}\n' \
+        "${ARCH}" "${dpi}" "${locs}" > "$1"
+    ws_info "Device spec $2: $(cat "$1")"
 }
 write_java_tools() {
     mkdir -p "${WORK_DIR}/tools"
@@ -246,48 +224,33 @@ held { buf = buf "\n" $0; if (++n == 3) { if (ok(buf)) { print buf > out; held =
 END { flush() }
 AEOF
 }
+# $1 AAB, $2 output dir: one bundletool run per density split given (xxhdpi if none); the
+# splits land in $2/splits under Play names, first run wins for those all runs make.
 extract_split_apks_from_aab() {
-    local aab_path="$1"
-    local device_spec_path="$2"
-    local output_dir="$3"
-    mkdir -p "${output_dir}"
-    local aab_rel device_spec_rel apks_rel output_rel
-    aab_rel="${aab_path#"${WORK_DIR}/"}"
-    device_spec_rel="${device_spec_path#"${WORK_DIR}/"}"
-    apks_rel="built-splits.apks"
-    output_rel="${output_dir#"${WORK_DIR}/"}"
-    # Google Play serves SDK 32+ devices a variant with sparse resource encoding even when the
-    # AAB's BundleConfig does not ask for it. bundletool makes the same variant only when the
-    # config says VARIANT_FOR_SDK_32, so set that on a COPY of the AAB (nothing else changes).
+    local aab_rel="${1#"${WORK_DIR}/"}" out="$2" dpi f n r
+    mkdir -p "${out}/splits"
+    # Play serves SDK 32+ devices a sparse-encoded variant; bundletool makes it only when
+    # BundleConfig says VARIANT_FOR_SDK_32, so set that on a COPY of the AAB.
     ws_info "Setting BundleConfig sparseEncoding=VARIANT_FOR_SDK_32 on a copy of the AAB (Play's SDK 32+ variant)..."
     write_java_tools
     ws_ctr run --rm ${CONTAINER_RUN_EXTRA} -v "${WORK_DIR}:/work${VOLUME_RW}" -w /work "${IMG}" \
         java -cp /usr/local/lib/bundletool.jar tools/SetSparse.java "${aab_rel}" built-sdk32.aab
-    aab_rel="built-sdk32.aab"
-    ws_info "Running bundletool ${BUNDLETOOL_VERSION} to extract split APKs from ${aab_rel}..."
-    ws_ctr run --rm \
-        ${CONTAINER_RUN_EXTRA} \
-        -v "${WORK_DIR}:/work${VOLUME_RW}" \
-        -w /work \
-        "${IMG}" \
-        bash -c "
-            set -euo pipefail
-            java -jar /usr/local/lib/bundletool.jar build-apks \
-                --bundle='${aab_rel}' \
-                --output='${apks_rel}' \
-                --device-spec='${device_spec_rel}' \
-                --mode=default \
-                --overwrite 2>&1
-            mkdir -p '${output_rel}'
-            unzip -qq -o '${apks_rel}' -d '${output_rel}' 2>&1
-            chmod -R a+rwX '${output_rel}' 2>/dev/null || true
-        "
-    local f n d="${output_dir}/splits"
-    for f in "${d}"/base-*.apk; do  # bundletool names -> Play names
-        [[ -f "${f}" ]] || continue
-        n="$(canonicalize_split_apk_name "$(basename "${f}")")"
-        mv "${f}" "${d}/${n}"
-        ws_info "Built split: $(basename "${f}") -> ${n}"
+    for dpi in ${SPLIT_DPIS:-xxhdpi}; do
+        create_device_spec "${WORK_DIR}/device-spec-${dpi}.json" "${dpi}"
+        r="${out#"${WORK_DIR}/"}/run-${dpi}"
+        ws_info "Running bundletool ${BUNDLETOOL_VERSION} build-apks (${dpi})..."
+        container_exec "set -euo pipefail
+            java -jar /usr/local/lib/bundletool.jar build-apks --bundle=built-sdk32.aab --output='built-${dpi}.apks' \
+                --device-spec='device-spec-${dpi}.json' --mode=default --overwrite 2>&1
+            mkdir -p '${r}' && unzip -qq -o 'built-${dpi}.apks' -d '${r}' 2>&1
+            chmod -R a+rwX '${r}' 2>/dev/null || true"
+        for f in "${WORK_DIR}/${r}"/splits/base-*.apk; do  # bundletool names -> Play names
+            [[ -f "${f}" ]] || continue
+            n="$(canonicalize_split_apk_name "$(basename "${f}")")"
+            [[ -e "${out}/splits/${n}" ]] && continue
+            mv "${f}" "${out}/splits/${n}"
+            ws_info "Built split: $(basename "${f}") -> ${n}"
+        done
     done
 }
 unzip_apk_in_container() {
@@ -311,221 +274,114 @@ sig_line() {
     while IFS= read -r f; do [[ "${f}" =~ ${re} ]] || return 1
     done < <(cd "${WORK_DIR}/${o}/META-INF" && find . -mindepth 1 | sed 's|^\./||')
 }
-compare_apks() {
-    local official_apk="$1"
-    local built_apk="$2"
-    local split_label="$3"
-    local results_dir="${WORK_DIR}/comparison"
-    mkdir -p "${results_dir}"
-    ws_info "Comparing split: ${split_label}"
-    local official_unzip="${results_dir}/official_${split_label}"
-    local built_unzip="${results_dir}/built_${split_label}"
-    local diff_file="${results_dir}/diff_${split_label}.txt"
-    unzip_apk_in_container "${official_apk}" "${official_unzip}"
-    unzip_apk_in_container "${built_apk}"    "${built_unzip}"
-    local official_rel built_rel diff_rel
-    official_rel="${official_unzip#"${WORK_DIR}/"}"
-    built_rel="${built_unzip#"${WORK_DIR}/"}"
-    diff_rel="${diff_file#"${WORK_DIR}/"}"
-    container_exec "diff -r '${official_rel}' '${built_rel}' \
-        > '${diff_rel}' 2>&1 || [ \$? -eq 1 ]"  # diff error (2): no verdict
-    chmod -R a+rwX "${results_dir}" 2>/dev/null || true
-    local total_lines=0
-    local non_meta_count=0
-    if [[ -s "${diff_file}" ]]; then
-        total_lines="$(wc -l < "${diff_file}")"
-        local line
-        while IFS= read -r line; do
-            [[ "${line}" =~ ^(Only\ in|Files|Binary\ files|diff\ -r)\  ]] || continue
-            sig_line "${line}" "${official_rel}" && continue
+compare_apks() {  # $1 official APK, $2 built APK, $3 label
+    local r="${WORK_DIR}/comparison" o="comparison/official_$3" b="comparison/built_$3" d l f n=0 t=0
+    mkdir -p "${r}"; d="${r}/diff_$3.txt"
+    ws_info "Comparing split: $3"
+    unzip_apk_in_container "$1" "${WORK_DIR}/${o}"
+    unzip_apk_in_container "$2" "${WORK_DIR}/${b}"
+    container_exec "diff -r '${o}' '${b}' > 'comparison/diff_$3.txt' 2>&1 || [ \$? -eq 1 ]"  # diff error (2): no verdict
+    chmod -R a+rwX "${r}" 2>/dev/null || true
+    if [[ -s "${d}" ]]; then
+        t="$(wc -l < "${d}")"
+        while IFS= read -r l; do
+            [[ "${l}" =~ ^(Only\ in|Files|Binary\ files|diff\ -r)\  ]] || continue
+            sig_line "${l}" "${o}" && continue
             # decoded and judged below (decode_and_diff_binaries)
-            [[ "${line}" =~ ^(Binary\ files|Files)\ ${official_rel}/(AndroidManifest\.xml|resources\.arsc)\ and ]] && continue
-            non_meta_count=$(( non_meta_count + 1 ))
-        done < "${diff_file}"
+            [[ "${l}" =~ ^(Binary\ files|Files)\ ${o}/(AndroidManifest\.xml|resources\.arsc)\ and ]] && continue
+            n=$(( n + 1 ))
+        done < "${d}"
     fi
-    TOTAL_DIFFS=$(( TOTAL_DIFFS + non_meta_count ))
-    ws_info "  ${split_label}: ${non_meta_count} non-signing diff(s) (${total_lines} total diff lines)"
-    if [[ -s "${diff_file}" ]]; then
-        ws_info "  First 5 lines (full diff: ${diff_file}):"
-        head -5 "${diff_file}" | while IFS= read -r line; do echo "    ${line}"; done
-        if [[ "${total_lines}" -gt 5 ]]; then
-            ws_info "    ... (${total_lines} total lines — see ${diff_file})"
-        fi
-    else
-        ws_ok "  ${split_label}: no differences"
-    fi
-    decode_and_diff_binaries "${official_apk}" "${built_apk}" "${split_label}" "${diff_file}"
-    local _decoded
-    for _decoded in \
-        "${results_dir}/diff_manifest_${split_label}.txt" \
-        "${results_dir}/diff_resources_${split_label}.txt"; do
-        [[ -f "${_decoded}" ]] || continue
-        if [[ -s "${_decoded}" ]] && ! grep -q "Decoded output identical" "${_decoded}" 2>/dev/null; then
-            TOTAL_DIFFS=$(( TOTAL_DIFFS + 1 ))
-        fi
+    TOTAL_DIFFS=$(( TOTAL_DIFFS + n ))
+    ws_info "  $3: ${n} non-signing diff(s) (${t} total diff lines)"
+    if [[ -s "${d}" ]]; then
+        ws_info "  First 5 lines (full diff: ${d}):"
+        head -5 "${d}" | sed 's/^/    /'
+        [[ "${t}" -le 5 ]] || ws_info "    ... (${t} total lines — see ${d})"
+    else ws_ok "  $3: no differences"; fi
+    decode_and_diff_binaries "$1" "$2" "$3" "${d}"
+    for f in "${r}/diff_manifest_$3.txt" "${r}/diff_resources_$3.txt"; do
+        if [[ -s "${f}" ]] && ! grep -q "Decoded output identical" "${f}"; then TOTAL_DIFFS=$(( TOTAL_DIFFS + 1 )); fi
     done
 }
-decode_and_diff_binaries() {
-    local official_apk="$1"
-    local built_apk="$2"
-    local split_label="$3"
-    local main_diff_file="$4"
-    local results_dir="${WORK_DIR}/comparison"
-    local has_manifest=0 has_resources=0
-    grep -q 'Binary files.*AndroidManifest\.xml.*differ' "${main_diff_file}" 2>/dev/null \
-        && has_manifest=1 || true
-    grep -q 'Binary files.*resources\.arsc.*differ' "${main_diff_file}" 2>/dev/null \
-        && has_resources=1 || true
-    if [[ "${has_manifest}" -eq 0 && "${has_resources}" -eq 0 ]]; then
-        return 0
-    fi
-    ws_info "  Decoding binary files for deeper diff (${split_label})..."
-    local official_rel built_rel results_rel
-    official_rel="${official_apk#"${WORK_DIR}/"}"
-    built_rel="${built_apk#"${WORK_DIR}/"}"
-    results_rel="${results_dir#"${WORK_DIR}/"}"
+decode_and_diff_binaries() {  # $1 official APK, $2 built APK, $3 label, $4 its diff file
+    local r=comparison o="${1#"${WORK_DIR}/"}" b="${2#"${WORK_DIR}/"}" m=0 s=0 c="set -e" f a rc=0
+    grep -q 'Binary files.*AndroidManifest\.xml.*differ' "$4" && m=1
+    grep -q 'Binary files.*resources\.arsc.*differ' "$4" && s=1
+    [[ "${m}${s}" != 00 ]] || return 0
+    ws_info "  Decoding binary files for deeper diff ($3)..."
     # A failed or empty decode is no verdict, never "identical".
-    local decode_cmds="set -e"
-    if [[ "${has_manifest}" -eq 1 ]]; then
-        local mf_rel="${results_rel}/diff_manifest_${split_label}.txt"
-        local pa_rel="${results_rel}/play_additions_${split_label}.txt"
-        decode_cmds+="
-        aapt dump xmltree '${official_rel}' AndroidManifest.xml > /tmp/o_mf.txt
-        aapt dump xmltree '${built_rel}' AndroidManifest.xml > /tmp/b_mf.txt
+    [[ "${m}" -eq 0 ]] || c+="
+        aapt dump xmltree '${o}' AndroidManifest.xml > /tmp/o_mf.txt
+        aapt dump xmltree '${b}' AndroidManifest.xml > /tmp/b_mf.txt
         [ -s /tmp/o_mf.txt ] || exit 2; [ -s /tmp/b_mf.txt ] || exit 2
-        : > '${pa_rel}'
-        awk -v out='${pa_rel}' -f tools/play_meta.awk /tmp/o_mf.txt > /tmp/o_mf_f.txt
-        diff /tmp/o_mf_f.txt /tmp/b_mf.txt > '${mf_rel}' || [ \$? -eq 1 ]"
-    fi
-    if [[ "${has_resources}" -eq 1 ]]; then
-        local rs_rel="${results_rel}/diff_resources_${split_label}.txt"
-        decode_cmds+="
-        aapt dump resources '${official_rel}' > /tmp/o_rs.txt
-        aapt dump resources '${built_rel}' > /tmp/b_rs.txt
+        : > '${r}/play_additions_$3.txt'
+        awk -v out='${r}/play_additions_$3.txt' -f tools/play_meta.awk /tmp/o_mf.txt > /tmp/o_mf_f.txt
+        diff /tmp/o_mf_f.txt /tmp/b_mf.txt > '${r}/diff_manifest_$3.txt' || [ \$? -eq 1 ]"
+    [[ "${s}" -eq 0 ]] || c+="
+        aapt dump resources '${o}' > /tmp/o_rs.txt
+        aapt dump resources '${b}' > /tmp/b_rs.txt
         [ -s /tmp/o_rs.txt ] || exit 2; [ -s /tmp/b_rs.txt ] || exit 2
-        diff /tmp/o_rs.txt /tmp/b_rs.txt > '${rs_rel}' || [ \$? -eq 1 ]"
-    fi
-    container_exec "${decode_cmds}"
-    chmod -R a+rwX "${results_dir}" 2>/dev/null || true
-    local pa_file="${results_dir}/play_additions_${split_label}.txt"
-    if [[ -s "${pa_file}" ]]; then
+        diff /tmp/o_rs.txt /tmp/b_rs.txt > '${r}/diff_resources_$3.txt' || [ \$? -eq 1 ]"
+    container_exec "${c}"
+    r="${WORK_DIR}/comparison"
+    chmod -R a+rwX "${r}" 2>/dev/null || true
+    if [[ -s "${r}/play_additions_$3.txt" ]]; then
         ws_info "  Google Play manifest additions (official only), left out of the manifest diff:"
-        grep -o 'android:name([^)]*)="[^"]*"' "${pa_file}" | sed 's/.*="\(.*\)"/    \1/'
+        grep -o 'android:name([^)]*)="[^"]*"' "${r}/play_additions_$3.txt" | sed 's/.*="\(.*\)"/    \1/'
     fi
-    for _f in "${results_dir}/diff_manifest_${split_label}.txt" \
-              "${results_dir}/diff_resources_${split_label}.txt"; do
-        if [[ -f "${_f}" && ! -s "${_f}" ]]; then
-            echo "# Decoded output identical apart from the Google Play additions listed in the log" \
-                > "${_f}" 2>/dev/null || true
-        fi
+    for f in "${r}/diff_manifest_$3.txt" "${r}/diff_resources_$3.txt"; do
+        [[ ! -f "${f}" || -s "${f}" ]] || echo "# Decoded output identical apart from the Google Play additions listed in the log" > "${f}" 2>/dev/null || true
     done
-    local rs_file="${results_dir}/diff_resources_${split_label}.txt"
-    if [[ "${has_resources}" -eq 1 ]] && grep -q "Decoded output identical" "${rs_file}" 2>/dev/null; then
+    f="${r}/diff_resources_$3.txt"
+    if [[ "${s}" -eq 1 ]] && grep -q "Decoded output identical" "${f}"; then
         # ArscCheck: 0 same but typesCount, 3 differs, else no verdict
-        local arsc_out arsc_rc=0
-        arsc_out="$(container_exec "java tools/ArscCheck.java '${results_rel}/official_${split_label}/resources.arsc' '${results_rel}/built_${split_label}/resources.arsc'" 2>&1)" || arsc_rc=$?
-        if [[ "${arsc_rc}" -eq 0 ]]; then
-            ws_info "  resources.arsc: ${arsc_out}"
-        elif [[ "${arsc_rc}" -eq 3 ]]; then
-            ws_warn "  resources.arsc: ${arsc_out}"
-            echo "# ${arsc_out}" > "${rs_file}"
-        else
-            ws_no_verdict "ArscCheck failed (exit ${arsc_rc}) on ${split_label}: ${arsc_out:0:300}"
-        fi
+        a="$(container_exec "java tools/ArscCheck.java 'comparison/official_$3/resources.arsc' 'comparison/built_$3/resources.arsc'" 2>&1)" || rc=$?
+        case "${rc}" in
+            0) ws_info "  resources.arsc: ${a}" ;;
+            3) ws_warn "  resources.arsc: ${a}"; echo "# ${a}" > "${f}" ;;
+            *) ws_no_verdict "ArscCheck failed (exit ${rc}) on $3: ${a:0:300}" ;;
+        esac
     fi
-    for decoded_diff in \
-        "${results_dir}/diff_manifest_${split_label}.txt" \
-        "${results_dir}/diff_resources_${split_label}.txt"; do
-        [[ -f "${decoded_diff}" ]] || continue
-        local dlabel dlines
-        dlabel="$(basename "${decoded_diff}" .txt)"
-        if [[ -s "${decoded_diff}" ]]; then
-            dlines="$(wc -l < "${decoded_diff}")"
-            ws_info "  ${dlabel} (${dlines} lines — full: ${decoded_diff}):"
-            head -5 "${decoded_diff}" | while IFS= read -r line; do echo "    ${line}"; done
-            if [[ "${dlines}" -gt 5 ]]; then
-                ws_info "    ... (${dlines} total lines)"
-            fi
-        else
-            ws_ok "  ${dlabel}: no differences after decoding"
-        fi
+    for f in "${r}/diff_manifest_$3.txt" "${r}/diff_resources_$3.txt"; do
+        [[ -f "${f}" ]] || continue
+        a="$(wc -l < "${f}")"
+        ws_info "  $(basename "${f}" .txt) (${a} lines — full: ${f}):"
+        head -5 "${f}" | sed 's/^/    /'
+        [[ "${a}" -le 5 ]] || ws_info "    ... (${a} total lines)"
     done
 }
 print_split_comparison_block() {
-    local results_dir="${WORK_DIR}/comparison"
+    local r="${WORK_DIR}/comparison" d l n f side tag po pb ns shown more any=""
     echo "==== Split by Split Comparison ===="
-    local any_non_sig=""
-    while IFS= read -r diff_file; do
-        local bn; bn="$(basename "${diff_file}" .txt)"
-        [[ "${bn}" == diff_manifest_* || "${bn}" == diff_resources_* ]] && continue
-        local split_label="${bn#diff_}"
-        local prefix_o="comparison/official_${split_label}"
-        local prefix_b="comparison/built_${split_label}"
-        echo ""
-        echo "  ${split_label}.apk | ${split_label}.apk"
-        echo "  diffs:"
-        if [[ ! -s "${diff_file}" ]]; then
-            echo "    (none)"
-            continue
-        fi
-        local split_non_sig=false shown=0 more=0
-        while IFS= read -r line; do
-            local fname="" side="" tag=""
-            if [[ "${line}" =~ ^diff\ -r\ ${prefix_o}/(.+)\ ${prefix_b}/ ]]; then
-                fname="${BASH_REMATCH[1]}"
-            elif [[ "${line}" =~ ^Binary\ files\ ${prefix_o}/(.+)\ and\ ${prefix_b}/.+\ differ$ ]]; then
-                fname="${BASH_REMATCH[1]}"
-            elif [[ "${line}" =~ ^Files\ ${prefix_o}/(.+)\ and\ ${prefix_b}/.+\ differ$ ]]; then
-                fname="${BASH_REMATCH[1]}"
-            elif [[ "${line}" =~ ^Only\ in\ ${prefix_o}/(.+):\ (.+)$ ]]; then
-                fname="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"; side=" (official only)"
-            elif [[ "${line}" =~ ^Only\ in\ ${prefix_o}:\ (.+)$ ]]; then
-                fname="${BASH_REMATCH[1]}"; side=" (official only)"
-            elif [[ "${line}" =~ ^Only\ in\ ${prefix_b}/(.+):\ (.+)$ ]]; then
-                fname="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"; side=" (built only)"
-            elif [[ "${line}" =~ ^Only\ in\ ${prefix_b}:\ (.+)$ ]]; then
-                fname="${BASH_REMATCH[1]}"; side=" (built only)"
-            else
-                continue
-            fi
-            if sig_line "${line}" "${prefix_o}"; then
-                tag=" [signing]"
-            elif [[ "${fname}" == "AndroidManifest.xml" ]]; then
-                local dm="${results_dir}/diff_manifest_${split_label}.txt"
-                if [[ -f "${dm}" ]] && grep -q "Decoded output identical" "${dm}" 2>/dev/null; then
-                    tag=" [decoded: identical apart from Google Play additions]"
-                else
-                    tag=" [decoded: see diff_manifest_${split_label}.txt]"
-                fi
-            elif [[ "${fname}" == "resources.arsc" ]]; then
-                local dr="${results_dir}/diff_resources_${split_label}.txt"
-                if [[ -f "${dr}" ]] && grep -q "Decoded output identical" "${dr}" 2>/dev/null; then
-                    tag=" [decoded: identical; typesCount header only]"
-                else
-                    tag=" [decoded: see diff_resources_${split_label}.txt]"
-                fi
-            else
-                tag=" *** NON-SIGNATURE ***"
-                split_non_sig=true
-            fi
-            if [[ "${shown}" -lt 5 ]]; then echo "    - ${fname}${side}${tag}"; shown=$(( shown + 1 ))
-            else more=$(( more + 1 )); fi
-        done < "${diff_file}"
-        [[ "${more}" -eq 0 ]] || echo "    ... ${more} more (full list: ${diff_file})"
-        if [[ "${split_non_sig}" == "true" ]]; then
-            echo "  *** Split has non-signature differences"
-            any_non_sig="${any_non_sig} ${split_label}"
-        fi
-    done < <(find "${results_dir}" -maxdepth 1 -name "diff_*.txt" 2>/dev/null | sort)
-    echo ""
-    echo "  Analysis:"
-    if [[ -n "${any_non_sig}" ]]; then
-        for s in ${any_non_sig}; do
-            echo "    ${s}: non-signature diffs → NOT REPRODUCIBLE"
-        done
-    else
-        echo "    All diffs are signing/Play Store artifacts → REPRODUCIBLE"
-    fi
+    while IFS= read -r d; do
+        n="$(basename "${d}" .txt)"; n="${n#diff_}"
+        [[ "${n}" != manifest_* && "${n}" != resources_* ]] || continue
+        po="comparison/official_${n}" pb="comparison/built_${n}" ns=false shown=0 more=0
+        printf '\n  %s.apk | %s.apk\n  diffs:\n' "${n}" "${n}"
+        [[ -s "${d}" ]] || { echo "    (none)"; continue; }
+        while IFS= read -r l; do
+            side=""
+            if [[ "${l}" =~ ^diff\ -r\ ${po}/(.+)\ ${pb}/ ]]; then f="${BASH_REMATCH[1]}"
+            elif [[ "${l}" =~ ^(Binary\ files|Files)\ ${po}/(.+)\ and\ ${pb}/.+\ differ$ ]]; then f="${BASH_REMATCH[2]}"
+            elif [[ "${l}" =~ ^Only\ in\ (${po}|${pb})(/(.+))?:\ (.+)$ ]]; then
+                f="${BASH_REMATCH[3]:+${BASH_REMATCH[3]}/}${BASH_REMATCH[4]}" side=" (built only)"
+                [[ "${BASH_REMATCH[1]}" != "${po}" ]] || side=" (official only)"
+            else continue; fi
+            if sig_line "${l}" "${po}"; then tag=" [signing]"
+            elif [[ "${f}" == AndroidManifest.xml ]]; then tag=" [decoded: see diff_manifest_${n}.txt]"
+                ! grep -qs "Decoded output identical" "${r}/diff_manifest_${n}.txt" || tag=" [decoded: identical apart from Google Play additions]"
+            elif [[ "${f}" == resources.arsc ]]; then tag=" [decoded: see diff_resources_${n}.txt]"
+                ! grep -qs "Decoded output identical" "${r}/diff_resources_${n}.txt" || tag=" [decoded: identical; typesCount header only]"
+            else tag=" *** NON-SIGNATURE ***" ns=true; fi
+            if [[ "${shown}" -lt 5 ]]; then echo "    - ${f}${side}${tag}"; shown=$(( shown + 1 )); else more=$(( more + 1 )); fi
+        done < "${d}"
+        [[ "${more}" -eq 0 ]] || echo "    ... ${more} more (full list: ${d})"
+        [[ "${ns}" == false ]] || { echo "  *** Split has non-signature differences"; any+=" ${n}"; }
+    done < <(find "${r}" -maxdepth 1 -name "diff_*.txt" 2>/dev/null | sort)
+    printf '\n  Analysis:\n'
+    if [[ -n "${any}" ]]; then for n in ${any}; do echo "    ${n}: non-signature diffs → NOT REPRODUCIBLE"; done
+    else echo "    All diffs are signing/Play Store artifacts → REPRODUCIBLE"; fi
     echo "===="
 }
 print_results_block() {
@@ -552,7 +408,7 @@ print_results_block() {
 }
 usage() {
     cat <<EOF
-Usage: ${SCRIPT_NAME} --binary <split dir|.zip of splits|split APK> (alias --apk) [--version V]
+Usage: ${SCRIPT_NAME} --binary <split dir|.zip of splits|split APK|GitHub APK> (alias --apk) [--version V]
   [--arch arm64-v8a] [--type (unused)] [--cleanup]
   Env GITHUB_TOKEN (read:packages), required; never pass it as an argument (ps would show it).
 Exit: 0 reproducible, 1 not_reproducible/ftbfs/no verdict, 2 invalid input
@@ -572,7 +428,7 @@ parse_arguments() {
         esac
     done
     github_token="${GITHUB_TOKEN:-}"
-    [[ -n "${APK_INPUT}" ]] || ws_invalid "--binary <split dir|split APK|.zip> is required."
+    [[ -n "${APK_INPUT}" ]] || ws_invalid "--binary <split dir|split APK|.zip|GitHub APK> is required."
     APK_INPUT="$(realpath -e -- "${APK_INPUT}" 2>/dev/null)" || ws_invalid "--binary path not found."
     if [[ -d "${APK_INPUT}" ]]; then
         INPUT_IS_DIR=true
@@ -583,7 +439,7 @@ parse_arguments() {
     elif [[ "${APK_INPUT}" != *.apk ]]; then
         ws_invalid "--binary must be a directory of split APKs, a .zip of them, or one .apk file: ${APK_INPUT}"
     fi
-    ARCH="${ARCH:-arm64-v8a}"
+    ARCH_SET="${ARCH}" ARCH="${ARCH:-arm64-v8a}"
     case "${ARCH}" in
         arm64-v8a|armeabi-v7a|x86_64) ;;
         *) ws_invalid "Unsupported --arch '${ARCH}'" ;;
@@ -637,20 +493,14 @@ DOCKERFILE_END
     ws_ctr build "${bargs[@]}" "${WORK_DIR}" || ws_no_verdict "Build image failed (network, apt or registry?); see the output above."
     ws_ok "Build image ${IMG} ready."
 }
-resolve_git_tag() {
-    local version="$1"
-    local candidates=("v${version}" "${version}")
-    ws_info "Resolving git tag for version ${version}..."
-    for candidate in "${candidates[@]}"; do
-        if ws_ctr run --rm "${IMG}" git ls-remote --tags --exit-code "${REPO_URL}" \
-                "refs/tags/${candidate}" >/dev/null 2>&1; then
-            ws_info "Found tag: ${candidate}"
-            GIT_TAG="${candidate}"
-            return 0
-        fi
-        ws_info "  Tag ${candidate}: not found"
-    done
-    return 1
+resolve_git_tag() {  # the tag at the official revision (v3.2.0 was rc1, Play shipped rc4)
+    local v="$1" t r
+    ws_info "Resolving git tag for version ${v}..."
+    t="$(ws_ctr run --rm "${IMG}" git ls-remote --tags "${REPO_URL}" "v${v}*" "${v}*" 2>/dev/null)" || return 1
+    r="$(container_exec "unzip -p '${OFFICIAL_BASE_APK#"${WORK_DIR}/"}' META-INF/version-control-info.textproto" 2>/dev/null | sed -n 's/^ *revision: "\([0-9a-f]\{40\}\)"$/\1/p')" || true
+    [[ -n "${r}" ]] || ws_no_verdict "No revision in the official base.apk."
+    GIT_TAG="$(awk -v r="${r}" '$1==r{sub("refs/tags/","",$2);sub(/\^\{\}$/,"",$2);print $2;exit}' <<<"${t}")"
+    [[ -n "${GIT_TAG}" ]] || ws_no_verdict "No tag v${v}* or ${v}* at the official revision ${r}."
 }
 prepare() {
     ws_section "PREPARE"
@@ -668,7 +518,7 @@ for a in "$d"/*.apk; do
   [ -n "$want" ] || want="$c"
   [ "$c" = "$want" ] || { echo "${a##*/}: versionCode $c, others $want"; exit 3; }
   for x in $(unzip -Z1 "$a" 'lib/*' 2>/dev/null | cut -d/ -f2 | sort -u); do
-    [ "$x" = "$abi" ] || { echo "${a##*/}: native code for $x, not $abi"; exit 3; }
+    [ "$x" = "$abi" ] || [ "$abi" = universal ] || { echo "${a##*/}: native code for $x, not $abi"; exit 3; }
   done
 done
 SEOF
@@ -696,13 +546,22 @@ SEOF
     else
         OFFICIAL_APK="${off}/$(canonicalize_split_apk_name "$(basename "${APK_INPUT}")")"
         OFFICIAL_BASE_APK="${OFFICIAL_APK}"
+        if [[ ! "${OFFICIAL_APK##*/}" =~ ^(base|split_config\..+)\.apk$ ]]; then  # GitHub APK: native code inside
+            abi="$(container_exec "unzip -Z1 '${OFFICIAL_APK#"${WORK_DIR}/"}' 'lib/*' | cut -d/ -f2 | sort -u" 2>/dev/null)" || true
+            n="$(printf '%s\n' "${abi}" | grep -c . || true)"
+            [[ "${n}" -gt 0 ]] || ws_invalid "${OFFICIAL_APK##*/} is no Play split and holds no native code: no Bitkit APK."
+            GH=universal; [[ "${n}" -gt 1 ]] || GH="${abi}"
+            [[ -n "${ARCH_SET}" || "${GH}" == universal ]] || ARCH="${GH}"
+            [[ "${GH}" == universal || "${GH}" == "${ARCH}" ]] || ws_invalid "GitHub APK is ${GH}, --arch ${ARCH}."
+            ws_info "GitHub APK (${GH}): assembleMainnetRelease."
+        fi
         f="$(find_base_apk "$(dirname "${APK_INPUT}")" || true)"
-        if [[ -n "${f}" && "${OFFICIAL_APK##*/}" != base.apk ]]; then
+        if [[ -n "${f}" && -z "${GH}" && "${OFFICIAL_APK##*/}" != base.apk ]]; then
             cp "${f}" "${WORK_DIR}/metadata-base.apk"
             OFFICIAL_BASE_APK="${WORK_DIR}/metadata-base.apk"
         fi
     fi
-    abi="$(find "${off}" -name 'split_config.*.apk' -printf '%f\n' \
+    [[ -n "${GH}" ]] && abi="" || abi="$(find "${off}" -name 'split_config.*.apk' -printf '%f\n' \
         | sed -n 's/^split_config\.\(arm64_v8a\|armeabi_v7a\|x86_64\|x86\)\.apk$/\1/p')"
     n="$(printf '%s\n' "${abi}" | grep -c . || true)"
     [[ "${n}" -le 1 ]] || ws_invalid "Several ABI splits (${abi//$'\n'/ }); give one split set."
@@ -712,7 +571,7 @@ SEOF
     fi
     # Every staged split: same package and versionCode as the others, native code only for --arch.
     local sc_out sc_rc=0
-    sc_out="$(container_exec "bash tools/check_splits.sh official-split-apks '${APP_ID}' '${ARCH}'" 2>&1)" || sc_rc=$?
+    sc_out="$(container_exec "bash tools/check_splits.sh official-split-apks '${APP_ID}' '${GH:-${ARCH}}'" 2>&1)" || sc_rc=$?
     [[ "${sc_rc}" -ne 3 ]] || ws_invalid "Split set mismatch: ${sc_out}"
     [[ "${sc_rc}" -eq 0 ]] || ws_no_verdict "Split check failed (exit ${sc_rc}): ${sc_out:0:300}"
     if [[ -z "${VERSION}" ]]; then
@@ -726,14 +585,39 @@ SEOF
         WS_WORKDIR="${f}" WORK_DIR="${f}"
         ws_info "Work directory: ${WORK_DIR}"
     fi
+    # Build every split given: each language and density split goes into a device spec.
+    for f in "${WORK_DIR}"/official-split-apks/split_config.*.apk; do
+        [[ -f "${f}" ]] || continue
+        n="${f##*/split_config.}"; n="${n%.apk}"
+        if [[ "${n}" =~ ^(arm64_v8a|armeabi_v7a|x86_64|x86)$ ]]; then :
+        elif dpi_value "${n}" >/dev/null; then SPLIT_DPIS+=" ${n}"
+        elif [[ "${n}" =~ ^[a-z]{2,3}$ ]]; then SPLIT_LANGS+=" ${n}"
+        else ws_warn "split_config.${n}.apk: unknown split kind; a difference unless bundletool makes it."; fi
+    done
     ws_ok "Package ${pkg}, ABI split ${abi:-none} (--arch ${ARCH}), version ${VERSION}"
-    create_device_spec "${WORK_DIR}/device-spec.json" "${ARCH}"
+    ws_info "Splits to build: languages${SPLIT_LANGS:- en (none given)}; densities${SPLIT_DPIS:- xxhdpi (none given)}"
+}
+# BREEZ_API_KEY: Bitkit's CI sets it from a secret; the value is public in every release APK, in
+# BuildConfig. Read it from the official APK's dex and pass it to Gradle by name, like google-services.json.
+breez_key() {
+    cat > "${WORK_DIR}/tools/breez.awk" <<'AEOF'
+/Class descriptor/ { c = index($0, "'Lto/bitkit/BuildConfig;'") > 0; k = 0 }
+c && /^ +name +: / { k = ($0 ~ /'BREEZ_API_KEY'$/) }
+c && k && /^ +value +: "/ && !n++ { sub(/^ +value +: "/, ""); sub(/"$/, ""); print }
+AEOF
+    BREEZ_API_KEY="$(container_exec "set -eo pipefail; d=\$(mktemp -d); unzip -qq '${OFFICIAL_BASE_APK#"${WORK_DIR}/"}' 'classes*.dex' -d \$d
+        for f in \$d/classes*.dex; do dexdump \$f; done | awk -f tools/breez.awk")" || ws_no_verdict "Reading BREEZ_API_KEY from the official APK failed."
+    [[ "${BREEZ_API_KEY}" =~ ^[A-Za-z0-9+/=]*$ ]] || ws_no_verdict "BREEZ_API_KEY in the official APK is not base64."
+    export BREEZ_API_KEY
+    ws_info "BREEZ_API_KEY from the official APK: ${#BREEZ_API_KEY} characters, sha256 $(printf '%s' "${BREEZ_API_KEY}" | sha256sum | cut -c1-16)"
 }
 build() {
     ws_section "BUILD"
+    local task=bundleMainnetRelease; [[ -z "${GH}" ]] || task=assembleMainnetRelease
     resolve_git_tag "${VERSION}" || ws_no_verdict "No tag v${VERSION} or ${VERSION} in ${REPO_URL} (or no network)."
     ws_info "Git tag: ${GIT_TAG}"
-    ws_info "Build: bundleMainnetRelease --no-build-cache --no-configuration-cache; GITHUB_TOKEN passed by name, output masked."
+    breez_key
+    ws_info "Build: ${task} --no-build-cache --no-configuration-cache; GITHUB_TOKEN passed by name, output masked."
     ws_info "Cloning + building in container. Typically 30-60 minutes."
     local rc=0 n="bitkit-${WS_RUN_ID}-build"
     ws_track_container "${n}"
@@ -749,7 +633,7 @@ build() {
         -e "JAVA_HOME=/usr/lib/jvm/zulu17-ca-amd64" \
         -e "GITHUB_ACTOR=walletscrutiny" \
         -e "NDK_VERSION=${NDK_VERSION}" \
-        -e GITHUB_TOKEN \
+        -e GITHUB_TOKEN -e BREEZ_API_KEY \
         "${IMG}" \
         bash -c "set -euo pipefail
             echo '[INFO] Cloning ${REPO_URL} at tag ${GIT_TAG}...'
@@ -774,27 +658,13 @@ build() {
 {\"project_info\": {\"project_number\": \"783092706332\",\"project_id\": \"bitkit-prod\",\"storage_bucket\": \"bitkit-prod.firebasestorage.app\"},\"client\": [{\"client_info\": {\"mobilesdk_app_id\": \"1:783092706332:android:1bc9125e3a0db5d3b703d9\",\"android_client_info\": {\"package_name\": \"to.bitkit\"}},\"api_key\": [{\"current_key\": \"AIzaSyDIdnCadyHRiBAwYaJHTcXh5gaK0kJbKLc\"}],\"services\": {\"appinvite_service\": {\"other_platform_oauth_client\": []}}}],\"configuration_version\": \"1\"}
 GSEOF
             echo '[INFO] google-services.json written for mainnetRelease flavor.'
-            keytool -genkeypair \
-                -keystore /workspace/debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname 'CN=Debug,O=Debug,C=US' \
-                -noprompt 2>/dev/null
+            keytool -genkeypair -keystore /workspace/debug.keystore -storepass android -alias androiddebugkey \
+                -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Debug,O=Debug,C=US' -noprompt 2>/dev/null
             echo '[INFO] Debug keystore generated at /workspace/debug.keystore.'
-            echo '[INFO] Running bundleMainnetRelease...'
-            ./gradlew bundleMainnetRelease \
-                --no-build-cache \
-                --no-configuration-cache \
-                --gradle-user-home /workspace/.gradle \
-                -Pandroid.injected.signing.store.file=/workspace/debug.keystore \
-                -Pandroid.injected.signing.store.password=android \
-                -Pandroid.injected.signing.key.alias=androiddebugkey \
-                -Pandroid.injected.signing.key.password=android \
-                2>&1
+            echo '[INFO] Running ${task}...'
+            ./gradlew ${task} --no-build-cache --no-configuration-cache --gradle-user-home /workspace/.gradle \
+                -Pandroid.injected.signing.store.file=/workspace/debug.keystore -Pandroid.injected.signing.store.password=android \
+                -Pandroid.injected.signing.key.alias=androiddebugkey -Pandroid.injected.signing.key.password=android 2>&1
             echo '[INFO] Build complete.'
             chmod -R a+rwX /workspace 2>/dev/null || true
         " || rc=$?
@@ -804,17 +674,18 @@ GSEOF
         local kind; kind="$(ws_gradle_failure_kind "${WORK_DIR}/build.log")"
         [[ "${kind}" == source ]] || ws_no_verdict "Build stopped (exit ${rc}, ${kind}); not a source error. Log: ${WORK_DIR}/build.log"
         ws_error "Gradle reports a source error at ${GIT_TAG} (exit ${rc})."
-        ws_write_yaml ftbfs "Bitkit ${VERSION}: bundleMainnetRelease failed at tag ${GIT_TAG} with a compiler or resource error; log: build.log in the workspace."
+        ws_write_yaml ftbfs "Bitkit ${VERSION}: ${task} failed at tag ${GIT_TAG} with a compiler or resource error; log: build.log in the workspace."
         exit 1
     fi
     COMMIT="$(cat "${WORK_DIR}/built-output/commit.txt" 2>/dev/null || true)"
     [[ "${COMMIT}" =~ ^[0-9a-f]{40}$ ]] || ws_no_verdict "Could not read the commit of ${GIT_TAG}."
     chmod -R a+rwX "${WORK_DIR}/built-output" 2>/dev/null || true
-    local aabs=()
-    mapfile -t aabs < <(find "${WORK_DIR}/built-output/app/app/build/outputs/bundle" -name "*.aab" 2>/dev/null)
-    [[ "${#aabs[@]}" -eq 1 ]] || ws_no_verdict "Expected one AAB under app/build/outputs/bundle, found ${#aabs[@]}."
+    local aabs=() o="${WORK_DIR}/built-output/app/app/build/outputs"
+    if [[ -n "${GH}" ]]; then mapfile -t aabs < <(find "${o}/bitkit/mainnetRelease" -name "bitkit-mainnet-release-*-${GH}.apk" 2>/dev/null)
+    else mapfile -t aabs < <(find "${o}/bundle" -name "*.aab" 2>/dev/null); fi
+    [[ "${#aabs[@]}" -eq 1 ]] || ws_no_verdict "Expected one ${GH:-AAB} output under ${o}, found ${#aabs[@]}."
     BUILT_AAB="${aabs[0]}"
-    ws_ok "Built AAB: ${BUILT_AAB}"
+    ws_ok "Built: ${BUILT_AAB}"
 }
 build_lock() {
     ws_section "BUILD RECORD (ws-buildlock, verdict unaffected)"
@@ -845,11 +716,15 @@ build_lock() {
 extract_and_compare() {
     ws_section "EXTRACT AND COMPARE"
     TOTAL_DIFFS=0
+    if [[ -n "${GH}" ]]; then
+        ws_info "Official ${OFFICIAL_APK##*/} <-> built ${BUILT_AAB##*/}"
+        write_java_tools
+        compare_apks "${OFFICIAL_APK}" "${BUILT_AAB}" "github_${GH}"
+        ws_info "Total non-signing diffs: ${TOTAL_DIFFS}"
+        return
+    fi
     local built_splits_dir="${WORK_DIR}/built-split-apks"
-    extract_split_apks_from_aab \
-        "${BUILT_AAB}" \
-        "${WORK_DIR}/device-spec.json" \
-        "${built_splits_dir}"
+    extract_split_apks_from_aab "${BUILT_AAB}" "${built_splits_dir}"
     local official_splits_dir="${WORK_DIR}/official-split-apks"
     local compared=0
     while IFS= read -r official_apk; do
@@ -862,7 +737,7 @@ extract_and_compare() {
             compare_apks "${official_apk}" "${built_split}" "${split_label}"
             compared=$(( compared + 1 ))
         else
-            ws_warn "No matching built split for: ${split_name} — skipping comparison"
+            ws_warn "No built split for ${split_name}: counted as a difference"
             ws_info "  Built splits:"
             find "${built_splits_dir}" -name "*.apk" 2>/dev/null \
                 | while IFS= read -r f; do echo "    $(basename "${f}")"; done
@@ -884,11 +759,16 @@ result() {
         ws_warn "VERDICT: NOT REPRODUCIBLE (${TOTAL_DIFFS} non-signing difference(s))"
     fi
     print_results_block "${verdict}"
-    ws_write_yaml "${verdict}" "bundleMainnetRelease, JDK 17 Zulu, AGP 9.3.0, NDK ${NDK_VERSION}, bundletool ${BUNDLETOOL_VERSION}.
-device-spec: ${ARCH}, screenDensity=480, sdkVersion=36. Tag ${GIT_TAG}, commit ${COMMIT}.
-Rust AARs (bitkit-core, ldk-node, vss-client) from GitHub Packages at pinned versions.
-google-services.json injected from base.apk public values.
-Splits made from a copy of the AAB with BundleConfig sparseEncoding=VARIANT_FOR_SDK_32 (Play's SDK 32+ variant).
+    local ch="Play split set: bundleMainnetRelease, bundletool ${BUNDLETOOL_VERSION}, device-spec ${ARCH}, sdkVersion=36,
+densities${SPLIT_DPIS:- xxhdpi}, locales${SPLIT_LANGS:- en}; splits from a copy of the AAB with BundleConfig
+sparseEncoding=VARIANT_FOR_SDK_32 (Play's SDK 32+ variant)."
+    [[ -z "${GH}" ]] || ch="GitHub APK (${GH}): assembleMainnetRelease, compared with the built ${GH} APK."
+    ws_write_yaml "${verdict}" "${ch}
+JDK 17 Zulu, AGP 9.3.0, NDK ${NDK_VERSION}. Tag ${GIT_TAG}, commit ${COMMIT}.
+Bitkit's CI injects two values from secrets: google-services.json (its public values, fixed in this script) and
+BREEZ_API_KEY (read from the official APK's BuildConfig, ${#BREEZ_API_KEY} chars).
+Not rebuilt from source (C11): the bitkit-core, ldk-node, vss-rust-client-ffi and paykit AARs from GitHub
+Packages, app/libs/btleplug.aar, app/libs/jni-utils.jar; they are checked only as part of the APK.
 Accepted: root META-INF signing files, stamp-cert-sha256, Play manifest meta-data (stamp.source, stamp.type,
 vending.derived.apk.id), resources.arsc typeSpec typesCount equal to its type-chunk count."
     if [[ "${should_cleanup}" == "true" ]]; then
