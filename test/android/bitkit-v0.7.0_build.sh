@@ -556,7 +556,7 @@ SEOF
             ws_info "GitHub APK (${GH}): assembleMainnetRelease."
         fi
         f="$(find_base_apk "$(dirname "${APK_INPUT}")" || true)"
-        if [[ -n "${f}" && "${OFFICIAL_APK##*/}" != base.apk ]]; then
+        if [[ -n "${f}" && -z "${GH}" && "${OFFICIAL_APK##*/}" != base.apk ]]; then
             cp "${f}" "${WORK_DIR}/metadata-base.apk"
             OFFICIAL_BASE_APK="${WORK_DIR}/metadata-base.apk"
         fi
@@ -765,8 +765,8 @@ sparseEncoding=VARIANT_FOR_SDK_32 (Play's SDK 32+ variant)."
     [[ -z "${GH}" ]] || ch="GitHub APK (${GH}): assembleMainnetRelease, compared with the built ${GH} APK."
     ws_write_yaml "${verdict}" "${ch}
 JDK 17 Zulu, AGP 9.3.0, NDK ${NDK_VERSION}. Tag ${GIT_TAG}, commit ${COMMIT}.
-Taken from the official APK, as Bitkit's CI injects them from secrets: google-services.json (public values) and
-BREEZ_API_KEY (BuildConfig string, ${#BREEZ_API_KEY} chars).
+Bitkit's CI injects two values from secrets: google-services.json (its public values, fixed in this script) and
+BREEZ_API_KEY (read from the official APK's BuildConfig, ${#BREEZ_API_KEY} chars).
 Not rebuilt from source (C11): the bitkit-core, ldk-node, vss-rust-client-ffi and paykit AARs from GitHub
 Packages, app/libs/btleplug.aar, app/libs/jni-utils.jar; they are checked only as part of the APK.
 Accepted: root META-INF signing files, stamp-cert-sha256, Play manifest meta-data (stamp.source, stamp.type,
