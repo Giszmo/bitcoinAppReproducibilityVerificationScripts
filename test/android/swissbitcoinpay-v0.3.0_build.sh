@@ -201,7 +201,7 @@ failure_kind() {
   local k; k="$(ws_gradle_failure_kind "$1")"
   if [[ "$k" == unknown ]]; then
     if grep -qE 'ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|E5[0-9][0-9] |Could not (resolve|GET|download)|fetch failed' "$1" 2>/dev/null; then k="infra: network error"
-    elif grep -qE 'SyntaxError: |Unable to resolve module|error TS[0-9]+:|createBundleReleaseJsAndAssets' "$1" 2>/dev/null; then k=source; fi
+    elif grep -qE 'SyntaxError: |Unable to resolve module|error TS[0-9]+:' "$1" 2>/dev/null; then k=source; fi
   fi
   echo "$k"
 }
@@ -346,6 +346,8 @@ ws_section "BUILD (${MODE}: $([[ "$MODE" == play ]] && echo "EAS production prof
 ENVV=(-e "EXPO_PUBLIC_BREEZ_API_KEY=${BKEY}" -e "PASSKEY_RP_ID=${RPID}" -e "EXPO_PUBLIC_OPEN_FOOD_FACTS_EMAIL=${OFF_EMAIL}")
 rc=0
 if [[ "$MODE" == play ]]; then
+  # The tools image is Node 24.23.0: the tag must ask for it (3.0.0 and 3.0.1 ask for 22.23.5).
+  [[ "$(cat "${W}/src/.nvmrc" 2>/dev/null)" == 24.23.0 ]] || nov "${TAG} asks for Node $(cat "${W}/src/.nvmrc" 2>/dev/null), this script builds with 24.23.0: update the script."
   # EAS Build, profile production (eas.json): APP_VARIANT=production, its GRADLE_OPTS, the EAS
   # environment's values, EAS_BUILD and the commit EAS sets; npm ci, expo prebuild, :app:bundleRelease
   # in EAS's working directory, Gradle's home where EAS has it (the native libraries embed its path;
@@ -496,12 +498,14 @@ def manifest(d, strip):  # canonical XML, and how many Play labels were removed 
             if c.tag == 'meta-data' and k in PLAY and PLAY[k](c.get(AN + 'value') or ''):
                 parent.remove(c); n += 1
     return ET.canonicalize(ET.tostring(root, encoding='unicode'), strip_text=True), n
+def moved(d):  # apktool takes uses-sdk and the version out of the manifest, into apktool.yml
+    return re.findall(r'^(?:sdkInfo|versionInfo):\n(?:  .*\n)+', open(d + '/apktool.yml').read(), re.M)
 def decoded_same(off, bui, k, t):
     try:
         do, db = decode(off, f'cmp/dec/{t}_o'), decode(bui, f'cmp/dec/{t}_b')
         if k == 'resources.arsc': return res_tree(do) == res_tree(db)
         (mo, n), (mb, _) = manifest(do, True), manifest(db, False)
-        return n > 0 and mo == mb
+        return n > 0 and mo == mb and moved(do) == moved(db)
     except (subprocess.CalledProcessError, ET.ParseError, OSError): return False
 cnt, acc = open('cmp/counted.txt', 'w'), open('cmp/accepted.txt', 'w')
 for line in open('cmp/pairs.txt'):
