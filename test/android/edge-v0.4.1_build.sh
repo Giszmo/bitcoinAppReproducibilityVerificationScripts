@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# edge-v0.4.0_build.sh - Edge Wallet (co.edgesecure.app) Android reproducible build verification
-# Version:          v0.4.0
+# edge-v0.4.1_build.sh - Edge Wallet (co.edgesecure.app) Android reproducible build verification
+# Version:          v0.4.1
 # Last modified by: Claude Opus 5.5 for Danny Garcia
 # Last modified on: 2026-12-10
 # Organization:     WalletScrutiny.com
@@ -17,8 +17,8 @@
 # Changelog: script-notes/android/co.edgesecure.app/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
 
-SCRIPT_NAME="edge-v0.4.0_build.sh"
-SCRIPT_VERSION="v0.4.0"
+SCRIPT_NAME="edge-v0.4.1_build.sh"
+SCRIPT_VERSION="v0.4.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
