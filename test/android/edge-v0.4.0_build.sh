@@ -11,7 +11,7 @@
 #   upstream's scripts/deploy.ts does, with a FAKE edgeKey.json made inside the build container
 #   (Edge's real key is private, EdgeApp/edge-react-gui#5647):
 #   - one APK with one ABI (GitHub release APK, or Play's base.apk): gradlew assembleRelease -PabiSplits;
-#   - one APK with both ABIs: gradlew bundleRelease, bundletool --mode=universal;
+#   - one APK with both ABIs (GitHub Edge.<version>): the same task's app-universal-release.apk;
 #   - a Play split set: gradlew bundleRelease, bundletool renders every split it holds;
 #   compare every ZIP entry, write results. Library ws-rb-core (#1023); build-lock.json (#1000, #1045).
 # Changelog: script-notes/android/co.edgesecure.app/changelog.md
@@ -214,9 +214,8 @@ echo "${n}|$(g versionName)|$(g versionCode)|$(g split)|${abi}|${min}|${s}"
 EOF
 
 probe() {  # probe APK: one |-separated line, see PROBE_SH
-  local d out
-  d="$(cd "$(dirname "$1")" && pwd -P)"
-  out="$(ws_ctr run --rm -v "${d}:/a:ro" --entrypoint sh "$WS_IMG" -c "$PROBE_SH" sh "/a/$(basename "$1")")" \
+  local out  # mounts the one APK only, never its folder
+  out="$(ws_ctr run --rm -v "$(readlink -f "$1"):/a/x.apk:ro" --entrypoint sh "$WS_IMG" -c "$PROBE_SH" sh /a/x.apk)" \
     || nov "Could not run the APK probe container (${WS_IMG})."
   printf '%s\n' "$out" | tail -n1
 }
@@ -259,7 +258,8 @@ done
 [[ -z "$VERSION" || "$VERSION" == "$VNAME" ]] || inv "--version ${VERSION} does not match the APK (${VNAME})."
 VERSION="$VNAME" TAG="v${VNAME}" BUILD_VC="$VCODE"
 # D3: Edge's per-ABI APK carries one ABI; its versionCode is the build number plus the ABI offset,
-# and the build must use the plain build number (Gradle adds the offset back).
+# and the build must use the plain build number (Gradle adds the offset back). A two-ABI APK is the
+# app-universal-release.apk of the same assembleRelease -PabiSplits run, with the plain number.
 if [[ "$MODE" == single ]]; then
   case "$ABIS" in
     arm64-v8a|armeabi-v7a)
@@ -316,12 +316,16 @@ done
 grep -qE "abiVersionOffsets = \['armeabi-v7a': 1, 'arm64-v8a': 2\]" "${W}/src/android/app/build.gradle" \
   || nov "android/app/build.gradle at ${TAG} has other abiVersionOffsets: update the script."
 [[ -f "${W}/src/edgeKey.example.json" ]] || ws_warn "${TAG} has no edgeKey.example.json; the fake key is written anyway."
+# Fresh random pads (scripts/makeApiSigner.ts) make libedge_api_signer.so differ between any two builds.
+if grep -q 'randomBytes' "${W}/src/scripts/makeApiSigner.ts" 2>/dev/null; then
+  PADS="it embeds the key XOR-split with fresh random pads each build (randomBytes in scripts/makeApiSigner.ts), so it can never match"
+else PADS="scripts/makeApiSigner.ts at ${TAG} draws no randomBytes, so with the real key it could match; with the fake key it cannot"; fi
 ws_ok "Commit ${COMMIT}"
 cat "${W}/tag.txt"
 
 ws_section "TOOLS IMAGE (node 22.22.0 by digest; JDK 17, cmdline-tools, apktool, bundletool by sha256)"
-fetch "$APKTOOL_URL" "${W}/tools/apktool.jar" "$APKTOOL_SHA256"
-fetch "$BUNDLETOOL_URL" "${W}/tools/bundletool.jar" "$BUNDLETOOL_SHA256"
+GITHUB_TOKEN="" fetch "$APKTOOL_URL" "${W}/tools/apktool.jar" "$APKTOOL_SHA256"  # public tools: no token
+GITHUB_TOKEN="" fetch "$BUNDLETOOL_URL" "${W}/tools/bundletool.jar" "$BUNDLETOOL_SHA256"
 cat > "${W}/tools/Containerfile" <<EOF
 FROM ${NODE_PIN}
 ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8
@@ -343,11 +347,11 @@ targs=(--platform "$PLATFORM" -t "$TOOLS_IMG" -f "${W}/tools/Containerfile"); [[
 bg_wait "${CTR[@]}" build "${targs[@]}" "${W}/tools" || nov "Tools image build failed (network or registry?); see the output above."
 
 if [[ "$MODE" == abisplit ]]; then how="gradlew assembleRelease -PabiSplits (per-ABI APK, ${ARCH}), versionCode ${BUILD_VC} + ${ABI_OFFSET[$ARCH]}"
-else how="gradlew bundleRelease + bundletool 1.18.3 ($([[ "$MODE" == universal ]] && echo "--mode=universal" || echo "every split the given set holds"))"; fi
+elif [[ "$MODE" == universal ]]; then how="gradlew assembleRelease -PabiSplits (app-universal-release.apk), versionCode ${BUILD_VC}"
+else how="gradlew bundleRelease + bundletool 1.18.3 (every split the given set holds)"; fi
 ws_section "BUILD (${how})"
 # No token and no host file enters this container. The fake edgeKey.json is written here, inside it:
-# the real one is Edge's private secret, and libedge_api_signer.so embeds it XOR-split with fresh
-# random pads (scripts/makeApiSigner.ts), so that library differs between any two builds anyway.
+# the real one is Edge's private secret.
 rc=0
 ctr build "${W}/build.log" -e HOME=/root -e GRADLE_USER_HOME=/root/.gradle -e "VNAME=${VNAME}" -e "VC=${BUILD_VC}" \
   -e "MODE=${MODE}" -e "ABI=${ARCH}" -e "JVMARGS=${GRADLE_JVMARGS}" \
@@ -366,11 +370,12 @@ ctr build "${W}/build.log" -e HOME=/root -e GRADLE_USER_HOME=/root/.gradle -e "V
   cd android
   # The console drops Java stack-frame lines only (D8 prints hundreds of thousands for the Zcash SDK);
   # /out/gradle.log has everything.
-  if [ "$MODE" = abisplit ]; then t="assembleRelease -PabiSplits"; else t=bundleRelease; fi
+  if [ "$MODE" = splits ]; then t=bundleRelease; else t="assembleRelease -PabiSplits"; fi
   ./gradlew $t --no-daemon "-Dorg.gradle.jvmargs=${JVMARGS}" 2>&1 | tee /out/gradle.log | grep --line-buffered -vE "^[[:space:]]+at |^[[:space:]]*$"
   s="${PIPESTATUS[*]}"; set -- $s; [ "$2" = 0 ] || exit 90; [ "$1" = 0 ] || exit 33
-  if [ "$MODE" = abisplit ]; then cp "app/build/outputs/apk/release/app-${ABI}-release.apk" /out/app.apk
-  else cp app/build/outputs/bundle/release/app-release.aab /out/app-release.aab; fi
+  case "$MODE" in abisplit) cp "app/build/outputs/apk/release/app-${ABI}-release.apk" /out/app.apk ;;
+    universal) cp app/build/outputs/apk/release/app-universal-release.apk /out/app.apk ;;
+    *) cp app/build/outputs/bundle/release/app-release.aab /out/app-release.aab ;; esac
   echo "SDK after the build: $(cd "$ANDROID_HOME" && ls -d build-tools/* platforms/* ndk/* cmake/* 2>/dev/null | paste -sd" " -)"' || rc=$?
 ftbfs_note=""
 if [[ "$rc" -ne 0 ]]; then
@@ -425,54 +430,45 @@ else ws_warn "build-lock skipped: no ws-buildlock.sh with the expected sha256.";
 
 # Pairs to compare: official|built, built relative to ${W}.
 : > "${W}/cmp/pairs.txt"
-if [[ "$MODE" == abisplit ]]; then
-  [[ -s "${W}/built/app.apk" ]] || nov "The build exited 0 but left no app-${ARCH}-release.apk."
+if [[ "$MODE" != splits ]]; then
+  [[ -s "${W}/built/app.apk" ]] || nov "The build exited 0 but left no $([[ "$MODE" == universal ]] && echo universal || echo "$ARCH") APK."
   echo "official/${OFFICIAL[0]##*/}|built/app.apk" > "${W}/cmp/pairs.txt"
 else
   [[ -s "${W}/built/app-release.aab" ]] || nov "The build exited 0 but left no app-release.aab."
-  ws_section "RENDER (bundletool)"
-  if [[ "$MODE" == universal ]]; then
-    ctr render "${W}/built/render.log" -v "${W}/built:/b" -w /b --entrypoint bash "$TOOLS_IMG" -c '
-      set -e; rm -rf r-u; mkdir r-u
-      java -jar /opt/bundletool.jar build-apks --bundle=app-release.aab --output=r-u/a.apks --mode=universal \
-        --aapt2="$ANDROID_HOME/build-tools/'"${BUILD_TOOLS}"'/aapt2" --overwrite
-      cd r-u && unzip -q a.apks universal.apk' || nov "bundletool could not render the AAB (see ${W}/built/render.log)."
-    echo "official/${OFFICIAL[0]##*/}|built/r-u/universal.apk" > "${W}/cmp/pairs.txt"
-  else
-    # Device spec from the set: its ABI; every language split; each density split in a run of its own
-    # (xxhdpi when none); sdkVersion = base.apk's minSdkVersion (bundletool's lower bound).
-    langs="" dpis=""
-    for f in "${OFFICIAL[@]:1}"; do
-      c="${SPLIT_OF[$f]}"
-      case "$c" in
-        arm64_v8a|armeabi_v7a|x86|x86_64) ;;
-        ldpi|mdpi|tvdpi|hdpi|xhdpi|xxhdpi|xxxhdpi) dpis+=" $c" ;;
-        [a-z][a-z]|[a-z][a-z][a-z]|[a-z][a-z]_[A-Z][A-Z]) langs+="${langs:+,}\"${c/_/-}\"" ;;
-        *) ws_warn "${f##*/}: split '${c}' of an unknown kind; a difference unless bundletool makes it." ;;
-      esac
-    done
-    [[ "$MINSDK" =~ ^[0-9]+$ ]] || nov "Could not read base.apk's minSdkVersion."
-    ws_info "Splits to build: ABI ${ARCH}; languages ${langs:-\"en\" (none given)}; densities${dpis:- xxhdpi (none given)}"
-    declare -A DPI=([ldpi]=120 [mdpi]=160 [tvdpi]=213 [hdpi]=240 [xhdpi]=320 [xxhdpi]=480 [xxxhdpi]=640)
-    for d in ${dpis:-xxhdpi}; do
-      printf '{"supportedAbis":["%s"],"supportedLocales":[%s],"screenDensity":%s,"sdkVersion":%s}\n' "$ARCH" "${langs:-\"en\"}" "${DPI[$d]}" "$MINSDK" > "${W}/built/spec-${d}.json"
-      ctr render-"$d" "${W}/built/render-${d}.log" -v "${W}/built:/b" -w /b --entrypoint bash "$TOOLS_IMG" -c '
-        set -e; rm -rf "r-$1"; mkdir "r-$1"
-        java -jar /opt/bundletool.jar build-apks --bundle=app-release.aab --output="r-$1/a.apks" --device-spec="spec-$1.json" \
-          --aapt2="$ANDROID_HOME/build-tools/$2/aapt2" --overwrite
-        cd "r-$1" && unzip -q a.apks "splits/*.apk" && ls splits' sh "$d" "$BUILD_TOOLS" || nov "bundletool could not render the AAB (see ${W}/built/render-${d}.log)."
-    done
-    # Pair by each APK's split attribute, never by file name.
-    declare -A BUILT_OF=()
-    for b in "${W}"/built/r-*/splits/*.apk; do
-      IFS='|' read -r _ _ _ sp _ < <(probe "$b") || true; sp="${sp#config.}"; BUILT_OF["${sp:-base}"]="${b#"${W}"/}"
-    done
-    for f in "${OFFICIAL[@]}"; do
-      c="${SPLIT_OF[$f]}"; m="${BUILT_OF[${c:-base}]:-}"
-      [[ -n "$m" ]] || ws_warn "${f##*/} (split '${c:-base}'): no built counterpart, counted as a difference."
-      echo "official/${f##*/}|${m}" >> "${W}/cmp/pairs.txt"
-    done
-  fi
+  ws_section "RENDER (bundletool: every split the given set holds)"
+  # Device spec from the set: its ABI; every language split; each density split in a run of its own
+  # (xxhdpi when none); sdkVersion = base.apk's minSdkVersion (bundletool's lower bound).
+  langs="" dpis=""
+  for f in "${OFFICIAL[@]:1}"; do
+    c="${SPLIT_OF[$f]}"
+    case "$c" in
+      arm64_v8a|armeabi_v7a|x86|x86_64) ;;
+      ldpi|mdpi|tvdpi|hdpi|xhdpi|xxhdpi|xxxhdpi) dpis+=" $c" ;;
+      [a-z][a-z]|[a-z][a-z][a-z]|[a-z][a-z]_[A-Z][A-Z]) langs+="${langs:+,}\"${c/_/-}\"" ;;
+      *) ws_warn "${f##*/}: split '${c}' of an unknown kind; a difference unless bundletool makes it." ;;
+    esac
+  done
+  [[ "$MINSDK" =~ ^[0-9]+$ ]] || nov "Could not read base.apk's minSdkVersion."
+  ws_info "Splits to build: ABI ${ARCH}; languages ${langs:-\"en\" (none given)}; densities${dpis:- xxhdpi (none given)}"
+  declare -A DPI=([ldpi]=120 [mdpi]=160 [tvdpi]=213 [hdpi]=240 [xhdpi]=320 [xxhdpi]=480 [xxxhdpi]=640)
+  for d in ${dpis:-xxhdpi}; do
+    printf '{"supportedAbis":["%s"],"supportedLocales":[%s],"screenDensity":%s,"sdkVersion":%s}\n' "$ARCH" "${langs:-\"en\"}" "${DPI[$d]}" "$MINSDK" > "${W}/built/spec-${d}.json"
+    ctr render-"$d" "${W}/built/render-${d}.log" -v "${W}/built:/b" -w /b --entrypoint bash "$TOOLS_IMG" -c '
+      set -e; rm -rf "r-$1"; mkdir "r-$1"
+      java -jar /opt/bundletool.jar build-apks --bundle=app-release.aab --output="r-$1/a.apks" --device-spec="spec-$1.json" \
+        --aapt2="$ANDROID_HOME/build-tools/$2/aapt2" --overwrite
+      cd "r-$1" && unzip -q a.apks "splits/*.apk" && ls splits' sh "$d" "$BUILD_TOOLS" || nov "bundletool could not render the AAB (see ${W}/built/render-${d}.log)."
+  done
+  # Pair by each APK's split attribute, never by file name.
+  declare -A BUILT_OF=()
+  for b in "${W}"/built/r-*/splits/*.apk; do
+    IFS='|' read -r _ _ _ sp _ < <(probe "$b") || true; sp="${sp#config.}"; BUILT_OF["${sp:-base}"]="${b#"${W}"/}"
+  done
+  for f in "${OFFICIAL[@]}"; do
+    c="${SPLIT_OF[$f]}"; m="${BUILT_OF[${c:-base}]:-}"
+    [[ -n "$m" ]] || ws_warn "${f##*/} (split '${c:-base}'): no built counterpart, counted as a difference."
+    echo "official/${f##*/}|${m}" >> "${W}/cmp/pairs.txt"
+  done
 fi
 [[ "$(grep -c . "${W}/cmp/pairs.txt")" -eq "$n" ]] || nov "Pairing failed: $(grep -c . "${W}/cmp/pairs.txt") pairs for ${n} official APKs."
 
@@ -555,7 +551,7 @@ n_acc="$(wc -l < "${W}/cmp/accepted.txt" || true)"
 results "$verdict"
 signer_diff="$(grep -c 'lib/[^/]*/libedge_api_signer\.so ' "${W}/cmp/counted.txt" || true)"
 ws_write_yaml "$verdict" "Edge ${VERSION} (${VCODE}) ${SRC} vs ${TAG}, commit ${COMMIT}. $(grep -m1 '^Tag ' "${W}/tag.txt" 2>/dev/null)
-Build: ${how}, with a FAKE edgeKey.json made in the build container (apiKey walletscrutiny-fake-api-key, apiSecret 0xff bytes), because Edge's real key is private (github.com/EdgeApp/edge-react-gui/issues/5647). libedge_api_signer.so holds the key XOR-split with fresh random pads each build (scripts/makeApiSigner.ts), so it can never match$([[ "$signer_diff" -gt 0 ]] && echo "; it differs here" || echo "; it did not differ here"). Also not public: env.json/keys.json values, google-services.json (sample used), Sentry settings.
+Build: ${how}, with a FAKE edgeKey.json made in the build container (apiKey walletscrutiny-fake-api-key, apiSecret 0xff bytes), because Edge's real key is private (github.com/EdgeApp/edge-react-gui/issues/5647). libedge_api_signer.so: ${PADS}$([[ "$signer_diff" -gt 0 ]] && echo "; it differs here" || echo "; it did not differ here"). Also not public: env.json/keys.json values, google-services.json (sample used), Sentry settings.
 Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(sed 's/^[^:]*: //' "${W}/cmp/counted.txt" | head -n30 | paste -sd';' -)")$([[ "$COUNTED" -gt 30 ]] && echo "; ...").
 Accepted: ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match)." "${HASHES[@]}"
 [[ "$verdict" == reproducible ]] && exit 0
