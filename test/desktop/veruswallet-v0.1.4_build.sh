@@ -1,9 +1,9 @@
 #!/bin/bash
 #
 # veruswallet_build.sh - Verus Desktop (Linux AppImage) Reproducible Build Verifier
-# Version: v0.1.3
+# Version: v0.1.4
 # Last modified by: Danny Garcia, Carol (Buzz), Claude Code
-# Last modified on: 2026-12-07
+# Last modified on: 2026-12-14
 # Organization: WalletScrutiny.com
 # Project: https://github.com/VerusCoin/Verus-Desktop
 # LICENSE: MIT License
@@ -21,9 +21,10 @@
 #                         assets/bin/linux64). Verdict: the official AppImage against ours, byte for
 #                         byte. The unpacked runtime and SquashFS entries are evidence only.
 #     verusd              VerusCoin's Verus-CLI-Linux release, rebuilt in VerusCoin's own builder
-#                         image (steps from their 1.2.17-6 CI) at a neutral path (/veruscoin): verusd, verus, README, fetch scripts.
+#                         image (steps from their 1.2.17-6 CI) at a neutral path (/veruscoin), git core.abbrev 7,
+#                         then strip --strip-debug (that image's strip): verusd, verus, README, fetch scripts.
 #     komodod             Komodo's linux tarball, rebuilt with zcutil/build.sh in ubuntu:20.04 at
-#                         a neutral path (/komodo): komodod, komodo-cli, komodo-tx, wallet-utility.
+#                         a neutral path (/komodo), then plain strip: komodod, komodo-cli, komodo-tx, wallet-utility.
 #     pirated             Pirate's x86_64 CLI zip, rebuilt with upstream's ubuntu20.04-linux.Dockerfile
 #                         (base pinned, test steps left out): pirated, pirate-cli, pirate-tor (Tor),
 #                         pirate-i2pd (i2pd), pirate-networking.
@@ -37,7 +38,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="v0.1.3"
+SCRIPT_VERSION="v0.1.4"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1)" || true
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -102,8 +103,8 @@ VERUS_IMAGE="docker.io/asherd/verus-builders@sha256:f06e3f6e809f450143d4a00861a3
 FOCAL_IMAGE="docker.io/library/ubuntu@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214"   # 20.04
 UBU_SNAP="20260825T000000Z"   # snapshot.ubuntu.com for the Komodo image: holds gcc-9 9.4.0-1ubuntu1~20.04.2, as the official komodod says
 YARN_VERSION="1.22.22"
-BUILDLOCK_REV="6eb3c49f860de9b6fbe152cb0c71dd9a4413a979"
-BUILDLOCK_SHA256="fc1d41a45cd1fb455edab9478078c827937761c85966272f4487930f718f8812"
+BUILDLOCK_REV="0a995d9fa779ac6083b30a5269a689643d6b26b2"   # ws-buildlock 0.4.0: reads Yarn 1's yarn.lock
+BUILDLOCK_SHA256="9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97"
 APP_DIR="/verus-desktop"   # neutral: upstream publishes no build path
 VERUS_DIR="/veruscoin"   # neutral: never the /verus read from the official verusd (upstream-fixable leak; diffs stay unaccounted)
 KMD_DIR="/komodo"   # neutral: never the path read from the official komodod (upstream-fixable leak; diffs stay unaccounted)
@@ -128,7 +129,14 @@ set_pins() {
             ARRR_REL="https://github.com/PirateNetwork/pirate/releases/download/v6.0.14-b14db80/pirate-cli-x86_64-linux-v6.0.14-b14db80.zip"
             ARRR_REL_SHA="d3e674042144e5d4e7e0370c3f7a4cd52ed110a398ec8496ef32c5e4d29473d3"
             ;;
-        *) ws_invalid "Verus Desktop ${1} is not pinned in this script (known: 1.3.0); its daemon versions must be read from that release first" ;;
+        1.3.0-1)   # only verusd moved; Komodo and Pirate files are byte-identical to the 1.3.0 pins
+            set_pins 1.3.0
+            DESKTOP_REF="v1.3.0-1" DESKTOP_COMMIT="9d9bbd0c86a9e43856738c369ca12657ba245fb9"
+            VERUS_REF="v1.3.0-1" VERUS_COMMIT="8c6b11a0fb6a7b14836ec194d8e19f63f273de6d"
+            VERUS_REL="https://github.com/VerusCoin/VerusCoin/releases/download/v1.3.0-1/Verus-CLI-Linux-v1.3.0-1-x86_64.tgz"
+            VERUS_REL_SHA="8dd1d50641f4e011720509bc56310edbd1b6a4fdbbb91fd30771565c35b03379"
+            ;;
+        *) ws_invalid "Verus Desktop ${1} is not pinned in this script (known: 1.3.0, 1.3.0-1); its daemon versions must be read from that release first" ;;
     esac
 }
 VERUS_REPO="https://github.com/VerusCoin/VerusCoin.git"
@@ -142,7 +150,7 @@ veruswallet_build.sh - Verus Desktop (Linux x86_64) reproducible build verificat
 
 Usage: veruswallet_build.sh --version VERSION [--type appimage|verusd|komodod|pirated] [--binary FILE|DIR] [--arch x86_64-linux-gnu]
 
-  --version  Verus Desktop version, e.g. 1.3.0 (required); it fixes the daemon versions too
+  --version  Verus Desktop version, e.g. 1.3.0-1 (required); it fixes the daemon versions too
   --type     appimage (default): Verus-Desktop-Linux-vX.Y.Z-x86_64.tgz, AppImage inside
              verusd:  the Verus-CLI-Linux-v*-x86_64.tgz release the app bundles
              komodod: the komodo-*-linux.tar.gz release the app bundles
@@ -171,7 +179,7 @@ parse_args() {
         esac
     done
     [[ -n "$APP_VERSION" ]] || ws_invalid "--version is required"
-    [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ws_invalid "Invalid --version '${APP_VERSION}' (expected e.g. 1.3.0)"
+    [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] || ws_invalid "Invalid --version '${APP_VERSION}' (expected e.g. 1.3.0 or 1.3.0-1)"
     case "$APP_ARCH" in
         x86_64-linux-gnu|x86_64-linux|x86_64|amd64|linux-x86_64) APP_ARCH="x86_64-linux-gnu" ;;
         *) ws_invalid "Unsupported --arch '${APP_ARCH}'; only x86_64-linux-gnu is implemented" ;;
@@ -490,46 +498,40 @@ EOD
 }
 
 # ---- verusd: steps of VerusCoin's 1.2.17-6 CI (build:linux) in their builder image, at a neutral path ----
+# The version string takes a 7-digit commit (core.abbrev 7); the release has no debug sections (strip --strip-debug).
 run_verusd() {
     ws_section "Build verusd (VerusCoin ${VERUS_REF})"
     if ! ws_ctr run --rm --user 0:0 -e HOME=/root -v "$S:${VERUS_DIR}" -w "$VERUS_DIR" --entrypoint bash \
-        "$VERUS_IMAGE" -c "zcutil/build.sh -j${JOBS}" < /dev/null > "$W/out/build-verus.log" 2>&1; then
+        "$VERUS_IMAGE" -c "git config --global core.abbrev 7 && git config --global --add safe.directory ${VERUS_DIR} && zcutil/build.sh -j${JOBS}" \
+        < /dev/null > "$W/out/build-verus.log" 2>&1; then
         die_build "verusd build" "$W/out/build-verus.log"; phase_done "verusd"; return
     fi
-    phase_done "verusd"
     local O="$W/ours/verus-cli"
     mkdir -p "$O"
-    cp "$S/src/verusd" "$S/src/verus" "$O/"
+    ws_ctr run --rm --user 0:0 -v "$S:/v" -v "$O:/o" -w /v/src --entrypoint bash "$VERUS_IMAGE" -c '
+        for b in verusd verus; do strip --strip-debug -o /o/$b $b || exit 1; done' \
+        < /dev/null > "$W/out/strip-verus.log" 2>&1 || ws_no_verdict "could not strip verusd/verus. See $W/out/strip-verus.log"
+    phase_done "verusd"
     cp "$S/doc/man/verus-cli/linux/README.txt" "$O/README.txt"
     cp "$S/zcutil/fetch-params.sh" "$O/fetch-params"
     cp "$S/vcutil/fetch-bootstrap.sh" "$O/fetch-bootstrap"
     daemon_verdict verusd "$O"
 }
 
-# ---- komodod: zcutil/build.sh at a neutral path, stripped as the release is ----
-# The release recipe is not published: both strip modes are made, and each file is compared with both.
+# ---- komodod: zcutil/build.sh at a neutral path, then plain strip (the release recipe is not published) ----
 run_komodod() {
     ws_section "Build komodod (Komodo ${KMD_REF})"
     if ! ws_ctr run --rm --user 0:0 -e HOME=/root -v "$S:${KMD_DIR}" -w "$KMD_DIR" --entrypoint bash \
         "$KMD_IMG" -c "zcutil/build.sh -j${JOBS}" < /dev/null > "$W/out/build-komodo.log" 2>&1; then
         die_build "komodod build" "$W/out/build-komodo.log"; phase_done "komodod"; return
     fi
-    ws_ctr run --rm --user 0:0 -v "$S:/k" -v "$W/out:/o" -w /k/src --entrypoint bash "$KMD_IMG" -c '
-        mkdir -p /o/kmd-all /o/kmd-unneeded
-        for b in komodod komodo-cli komodo-tx wallet-utility; do
-            strip -o /o/kmd-all/$b $b && strip --strip-unneeded -o /o/kmd-unneeded/$b $b || exit 1
-        done' < /dev/null > "$W/out/strip-komodo.log" 2>&1 || ws_no_verdict "could not strip the Komodo binaries. See $W/out/strip-komodo.log"
-    phase_done "komodod"
-    local O="$W/ours/komodo" b pick strip=""
+    local O="$W/ours/komodo"
     mkdir -p "$O"
-    for b in komodod komodo-cli komodo-tx wallet-utility; do
-        pick=all
-        [[ "$(ws_sha256 "$W/out/kmd-all/$b")" == "$(ws_sha256 "$W/rel/komodod/$b")" ]] \
-            || [[ "$(ws_sha256 "$W/out/kmd-unneeded/$b")" != "$(ws_sha256 "$W/rel/komodod/$b")" ]] || pick=unneeded
-        cp "$W/out/kmd-${pick}/$b" "$O/$b"; strip+="$b:${pick} "
-    done
+    ws_ctr run --rm --user 0:0 -v "$S:/k" -v "$O:/o" -w /k/src --entrypoint bash "$KMD_IMG" -c '
+        for b in komodod komodo-cli komodo-tx wallet-utility; do strip -o /o/$b $b || exit 1; done' \
+        < /dev/null > "$W/out/strip-komodo.log" 2>&1 || ws_no_verdict "could not strip the Komodo binaries. See $W/out/strip-komodo.log"
+    phase_done "komodod"
     cp "$S/zcutil/fetch-params.sh" "$S/zcutil/fetch-params-alt.sh" "$O/"
-    EXTRA="Strip mode per file (strip = all, or --strip-unneeded; the closer one is kept): ${strip}"
     daemon_verdict komodod "$O"
 }
 
