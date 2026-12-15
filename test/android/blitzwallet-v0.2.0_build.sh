@@ -125,7 +125,7 @@ declare -A GH_ASSET=([arm64-v8a]="-arm.apk" [universal]=".apk")
 GS_KEYS="google_app_id gcm_defaultSenderId google_api_key project_id google_storage_bucket"
 
 VERSION="" BINARY="" ARCH="" MODE="" W="" TAG="" COMMIT="" REV_HOW="" TREE_NOTE="" SIGNER="" VNAME="" VCODE="" APP_HASH=""
-MINSDK="" ABIS="" COUNTED=0 BG_PID="" SRC="" ENV_KEYS="" GS_NOTE="" PREBUILT="" HASHES=()
+MINSDK="" ABIS="" PAIRED=0 COUNTED=0 BG_PID="" SRC="" ENV_KEYS="" GS_NOTE="" PREBUILT="" HASHES=()
 declare -a OFFICIAL=() LABELS=() NCOUNT=() OFF_HASH=() BUILT_HASH=()
 
 nov() { ws_no_verdict "$1"; }   # runtime, network, tool or input problem: no YAML
@@ -186,16 +186,24 @@ fetch() {  # fetch URL OUT [SHA256]: no verdict on failure or mismatch
 }
 bg_wait() { local rc=0; "$@" & BG_PID=$!; wait "$BG_PID" || rc=$?; BG_PID=""; return $rc; }
 # At exit, whatever the result: this run's containers first, then the two big trees it made in its own
-# workspace (source with node_modules and build outputs, Gradle home: ~24 GB). Logs, cmp/, build-lock/,
-# official/ and built/ stay. WS_KEEP=1 keeps everything.
+# workspace (source with node_modules and build outputs, Gradle home: ~24 GB), and once pairing worked,
+# every built APK that was not compared. Logs, cmp/, build-lock/, official/, the AAB and the compared
+# APKs stay. WS_KEEP=1 keeps everything.
 ws_cleanup_hook() {
   local x
   [[ -z "$BG_PID" ]] || { kill "$BG_PID"; wait "$BG_PID"; } 2>/dev/null || true
   [[ -n "$W" && "$W" == "${WS_WORKDIR:-}" && "${WS_KEEP:-0}" != 1 ]] || return 0
   for x in "${WS_CONTAINERS[@]}"; do ws_ctr rm -f "$x" &>/dev/null || true; done
   big_rm || { ws_hand_back; big_rm; } || ws_warn "Could not remove ${W}/src and ${W}/gradle."
+  [[ "$PAIRED" == 1 ]] || return 0
+  apk_rm || { ws_hand_back; apk_rm; } || ws_warn "Could not remove the built APKs that were not compared."
 }
 big_rm() { chmod -R u+w -- "${W}/src" "${W}/gradle" 2>/dev/null; rm -rf -- "${W}/src" "${W}/gradle" 2>/dev/null; }
+apk_rm() {  # every built APK not named in cmp/pairs.txt
+  local x rc=0
+  while read -r x; do grep -qxF -- "${x#"${W}"/}" <(cut -d'|' -f2 "${W}/cmp/pairs.txt") || rm -f -- "$x" 2>/dev/null || rc=1
+  done < <(find "${W}/built" -name '*.apk' -type f); return $rc
+}
 # logged LOG CMD...: output to the terminal and LOG; the command's exit code, or 90 if LOG was not written.
 logged() {
   local l="$1" rc=0; shift
@@ -565,6 +573,7 @@ else
   done
 fi
 [[ "$(grep -c . "${W}/cmp/pairs.txt")" -eq "$n" ]] || nov "Pairing failed: $(grep -c . "${W}/cmp/pairs.txt") pairs for ${n} official APKs."
+PAIRED=1
 
 ws_section "COMPARE"
 cat > "${W}/cmp.py" <<'EOF'
@@ -582,10 +591,15 @@ def elf_secs(d):  # {section name: (type, flags, addr, size, content)}
     sh = [struct.unpack_from(en + ('IIQQQQ' if c64 else 'IIIIII'), d, off + i * ent) for i in range(num)]
     st = d[sh[sx][4]:sh[sx][4] + sh[sx][5]]
     return {st[s[0]:st.index(b'\0', s[0])]: s[1:4] + (s[5], b'' if s[1] == 8 else d[s[4]:s[4] + s[5]]) for s in sh}
-def so_meta_only(x, y):  # every ELF section equal except the compiler string and the build ID
+def elf_head(d):  # ELF header without e_shoff, plus the program headers
+    c64, en = d[4] == 2, '<' if d[5] == 1 else '>'
+    po = struct.unpack_from(en + ('Q' if c64 else 'I'), d, 0x20 if c64 else 0x1C)[0]
+    pe, pn = struct.unpack_from(en + 'HH', d, 0x36 if c64 else 0x2A)
+    return d[:0x28 if c64 else 0x20] + d[0x30 if c64 else 0x24:0x40 if c64 else 0x34] + d[po:po + pe * pn]
+def so_meta_only(x, y):  # headers and every ELF section equal except the compiler string and the build ID
     try:
         sx, sy = elf_secs(x), elf_secs(y)
-        return x[:4] == b'\x7fELF' and sx.keys() == sy.keys() and all(sx[k] == sy[k] for k in sx if k not in (b'.comment', b'.note.gnu.build-id'))
+        return x[:4] == b'\x7fELF' and elf_head(x) == elf_head(y) and sx.keys() == sy.keys() and all(sx[k] == sy[k] for k in sx if k not in (b'.comment', b'.note.gnu.build-id'))
     except (struct.error, ValueError, IndexError): return False
 def entries(z): return {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}
 def decode(apk, d):
