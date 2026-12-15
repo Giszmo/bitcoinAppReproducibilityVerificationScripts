@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# leather-v0.2.0_build.sh - Leather (io.leather.mobilewallet) Android reproducible build verification
-# Version:          v0.2.0
+# leather-v0.2.1_build.sh - Leather (io.leather.mobilewallet) Android reproducible build verification
+# Version:          v0.2.1
 # Last modified by: Claude Opus 5.5 for Danny Garcia
 # Last modified on: 2026-12-15
 # Organization:     WalletScrutiny.com
@@ -16,10 +16,10 @@
 #   It never falls back to the tag on its own.
 #   Library ws-rb-core (#1023); build-lock.json with Gradle and pnpm rows (#1000, #1045).
 # Changelog: script-notes/android/io.leather.mobilewallet/changelog.md
-# Exit: 0 reproducible; 1 not reproducible or ftbfs; 2 invalid input or no verdict (#1036); 130 stopped.
+# Exit: 0 reproducible; 1 not reproducible, ftbfs, or no verdict (then no YAML, #1036); 2 invalid input; 130 stopped.
 
-SCRIPT_NAME="leather-v0.2.0_build.sh"
-SCRIPT_VERSION="v0.2.0"
+SCRIPT_NAME="leather-v0.2.1_build.sh"
+SCRIPT_VERSION="v0.2.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -80,7 +80,6 @@ ws_lib_load() {
   echo "Library: $WS_LIB $WS_LIB_VERSION sha256: $WS_LIB_SHA256"
 }
 ws_lib_load
-WS_EXIT_FAIL=2   # #1036 (Danny): no verdict exits 2, like invalid input; ws_no_verdict is its only user
 
 APP_ID="io.leather.mobilewallet"
 REPO_URL="https://github.com/leather-io/mono.git"
@@ -116,7 +115,7 @@ VERSION="" BINARY="" ARCH="" COMMIT_ARG="" DOTENV="" W="" TAG="" COMMIT="" SIGNE
 MINSDK="" ABIS="" COUNTED=0 BG_PID="" SRC="" BUILD_LOCK_FILE="" WRAPPER_NOTE="" PAIRIP_NOTE="" REV_NOTE=""
 declare -a OFFICIAL=() LABELS=() NCOUNT=() OFF_HASH=() BUILT_HASH=()
 
-nov() { ws_no_verdict "$1"; }   # runtime, network, tool or input problem: no YAML, exit 2
+nov() { ws_no_verdict "$1"; }   # runtime, network, tool or input problem: no YAML, exit 1
 inv() { ws_invalid "$1"; }      # invalid parameters: exit 2, no YAML
 
 ws_refuse_root
@@ -131,11 +130,11 @@ Usage: ${SCRIPT_NAME} --binary <dir> [--version <v>] [--arch <abi>] [--commit <s
   --arch           checked against the split set's ABI
   --commit         build this full 40-hex commit instead of looking up upstream's release run
   --dotenv         file with the EXPO_PUBLIC_* values upstream writes to apps/mobile/.env; without it the
-                   build has none, and the JavaScript bundle cannot match
+                   build has none, and the JavaScript bundle is not expected to match
   --type           accepted for ABS compatibility; unused
   --help
 GITHUB_TOKEN (optional) is used for the release-run lookup only.
-Exit codes: 0 reproducible, 1 not_reproducible/ftbfs, 2 invalid parameters or no verdict
+Exit codes: 0 reproducible, 1 not_reproducible/ftbfs or no verdict (no YAML), 2 invalid parameters
 USAGE
 }
 
@@ -336,7 +335,7 @@ targs=(--platform "$PLATFORM" -t "$TOOLS_IMG" -f "${W}/tools/Containerfile"); [[
 bg_wait "${CTR[@]}" build "${targs[@]}" "${W}/tools" || nov "Tools image build failed (network or registry?); see the output above."
 
 how="pnpm install --ignore-scripts, panda-preset, pnpm -w build:mobile, expo prebuild --clean, gradlew bundleRelease -PunsignedRelease=true in ${BPATH}/apps/mobile, versionCode ${VCODE}, bundletool 1.18.3 (every split the given set holds)"
-ENV_NOTE="No apps/mobile/.env: upstream's EXPO_PUBLIC_* values are not in the repository, so assets/index.android.bundle cannot match."
+ENV_NOTE="No apps/mobile/.env: upstream's EXPO_PUBLIC_* values are not in the repository, so assets/index.android.bundle is not expected to match."
 DOT=()
 if [[ -n "$DOTENV" ]]; then
   DOT=(-v "$(realpath "$DOTENV"):/dotenv:ro")
@@ -375,6 +374,9 @@ if [[ "$rc" -ne 0 ]]; then
   ftbfs_note="Leather ${VERSION} (${SRC}): the build (${how}) failed at commit ${COMMIT} (${REV_NOTE}) with a compiler or bundler error. ${ENV_NOTE} Log: build.log"
 fi
 
+# The accepted differences, one line per kind with the APKs it was found in.
+accepted() { awk '{i = index($0, ": "); a = substr($0, 1, i - 1); k = substr($0, i + 2); if (!(k in f)) o[++n] = k; f[k] = f[k] (f[k] ? ", " : "") a} END {for (j = 1; j <= n; j++) print o[j] ": " f[o[j]]}' "${W}/cmp/accepted.txt"; }
+
 results() {
   local i d=""
   if [[ "$1" == ftbfs ]]; then d="(no build to compare: $2)"$'\n'
@@ -384,7 +386,7 @@ results() {
       d+=$'\n'"Differing entries (first 5 of ${COUNTED}; full list: ${W}/cmp/counted.txt):"$'\n'
       d+="$(head -n5 "${W}/cmp/counted.txt" | sed 's/^/  /')"$'\n'
     fi
-    [[ ! -s "${W}/cmp/accepted.txt" ]] || d+=$'\n'"Accepted differences, excluded from the verdict: $(wc -l < "${W}/cmp/accepted.txt") (full list: ${W}/cmp/accepted.txt)"$'\n'
+    [[ ! -s "${W}/cmp/accepted.txt" ]] || d+=$'\n'"Accepted differences, excluded from the verdict: $(wc -l < "${W}/cmp/accepted.txt")"$'\n'"$(accepted | sed 's/^/  /')"$'\n'
   fi
   d+=$'\n'"Revision, tag (and its signature):"$'\n'
   if [[ -s "${W}/tag.txt" ]]; then d+="$(cat "${W}/tag.txt")"; else d+="Tag: ${TAG:-unknown}"; fi
@@ -492,22 +494,22 @@ def decode(apk, d):
     return d
 def res_tree(d):
     return {os.path.relpath(os.path.join(r, f), d): fsha(os.path.join(r, f)) for r, _, fs in os.walk(d + '/res') for f in fs}
-def manifest(d, strip):  # canonical XML, and how many Play labels were removed (official side only)
-    root, n = ET.parse(d + '/AndroidManifest.xml').getroot(), 0
+def manifest(d, strip):  # canonical XML, and the Play labels removed (official side only)
+    root, gone = ET.parse(d + '/AndroidManifest.xml').getroot(), set()
     for parent in (list(root.iter()) if strip else []):
         for c in list(parent):
             k = c.get(AN + 'name')
             if c.tag == 'meta-data' and k in PLAY and PLAY[k](c.get(AN + 'value') or ''):
-                parent.remove(c); n += 1
-    return ET.canonicalize(ET.tostring(root, encoding='unicode'), strip_text=True), n
+                parent.remove(c); gone.add(k)
+    return ET.canonicalize(ET.tostring(root, encoding='unicode'), strip_text=True), gone
 def moved(d):  # apktool takes uses-sdk and the version out of the manifest, into apktool.yml
     return re.findall(r'^(?:sdkInfo|versionInfo):\n(?:  .*\n)+', open(d + '/apktool.yml').read(), re.M)
-def decoded_same(off, bui, k, t):
+def decoded_same(off, bui, k, t):  # false, or true; for a manifest the Play labels that were removed
     try:
         do, db = decode(off, f'cmp/dec/{t}_o'), decode(bui, f'cmp/dec/{t}_b')
         if k == 'resources.arsc': return res_tree(do) == res_tree(db)
-        (mo, n), (mb, _) = manifest(do, True), manifest(db, False)
-        return n > 0 and mo == mb and moved(do) == moved(db)
+        (mo, gone), (mb, _) = manifest(do, True), manifest(db, False)
+        return ', '.join(sorted(gone)) if mo == mb and moved(do) == moved(db) else ''
     except (subprocess.CalledProcessError, ET.ParseError, OSError): return False
 cnt, acc = open('cmp/counted.txt', 'w'), open('cmp/accepted.txt', 'w')
 for line in open('cmp/pairs.txt'):
@@ -525,8 +527,8 @@ for line in open('cmp/pairs.txt'):
             acc.write(f'{lab}: {k} (Google Play SourceStamp, 32 bytes, official only)\n'); continue
         if k == 'resources.arsc' and k in a and k in b and decoded_same(off, bui, k, t):
             acc.write(f'{lab}: {k} (binary-only; apktool-decoded res/ identical)\n'); continue
-        if k == 'AndroidManifest.xml' and k in a and k in b and decoded_same(off, bui, k, t):
-            acc.write(f'{lab}: {k} (Google Play labels only: stamp.source, stamp.type, derived.apk.id)\n'); continue
+        if k == 'AndroidManifest.xml' and k in a and k in b and (gone := decoded_same(off, bui, k, t)):
+            acc.write(f'{lab}: {k} (Google Play labels only: {gone})\n'); continue
         where = 'only in official' if k not in b else 'only in built' if k not in a else 'differs'
         cnt.write(f'{lab}: {k} {where}\n'); nc += 1
     print(f'{lab}|{nc}|{fsha(off)}|{fsha(bui)}')
@@ -547,9 +549,9 @@ for o in "${W}"/cmp/dec/*_o; do
   [[ -d "$o/res" && -d "${o%_o}_b/res" ]] && diff -r "$o/res" "${o%_o}_b/res" | grep -E '^[<>]' | sed -E "s/^< +/official /; s/^> +/built /; s|^|${o##*/}: |" >> "${W}/cmp/res-diff.txt" || true
 done
 ws_diff_preview "${W}/cmp/res-diff.txt"
-# Google Play's automatic protection (pairip) rewrites the app after upload; no source build can carry it.
+# Google Play's automatic protection (pairip) can rewrite the app after upload. Only the manifest is searched for it.
 if grep -qs 'com\.pairip\.' "${W}"/cmp/dec/*_o/AndroidManifest.xml; then
-  PAIRIP_NOTE="Google Play injected its pairip license check (com.pairip.*) into the official APK after upload: its manifest and dex files cannot come from the source."
+  PAIRIP_NOTE="The official manifest names PairIP (com.pairip.*), a protection Google Play can add after upload. It may explain manifest and dex differences; the dex contents were not inspected."
   ws_warn "$PAIRIP_NOTE"
 fi
 
@@ -561,6 +563,6 @@ results "$verdict"
 ws_write_yaml "$verdict" "Leather ${VERSION} (${VCODE}) ${SRC} vs commit ${COMMIT} (${REV_NOTE}). $(sed -n 1,2p "${W}/tag.txt" 2>/dev/null | paste -sd' ' -)
 Build: ${how}. ${ENV_NOTE} versionCode from base.apk (upstream reads it from Google Play). react_native_dev_server_ip in resources.arsc is the build machine's IP and is never copied from the official APK. Sentry upload off (upstream's token). ${WRAPPER_NOTE}.${PAIRIP_NOTE:+ ${PAIRIP_NOTE}}
 Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(sed 's/^[^:]*: //' "${W}/cmp/counted.txt" | head -n30 | paste -sd';' -)")$([[ "$COUNTED" -gt 30 ]] && echo "; ...").
-Accepted: ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match)."
+Accepted: ${n_acc// /}$([[ "$n_acc" -eq 0 ]] || echo ": $(accepted | paste -sd';' -)")."
 [[ "$verdict" == reproducible ]] && exit 0
 exit 1
