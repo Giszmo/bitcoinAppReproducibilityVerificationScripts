@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# albygo-v0.1.0_build.sh - Alby Go (com.getalby.mobile) Android reproducible build verification
-# Version:          v0.1.0
+# albygo-v0.1.1_build.sh - Alby Go (com.getalby.mobile) Android reproducible build verification
+# Version:          v0.1.1
 # Last modified by: Claude Opus 5.5 for Danny Garcia
-# Last modified on: 2026-12-11
+# Last modified on: 2026-12-15
 # Organization:     WalletScrutiny.com
 # App ID:           com.getalby.mobile
 # Project:          https://github.com/getAlby/go
@@ -16,10 +16,10 @@
 #     in /home/expo/workingdir/build; bundletool renders every split the given set holds;
 #   compare every ZIP entry, write results. Library ws-rb-core (#1023); build-lock.json (#1000, #1045).
 # Changelog: script-notes/android/com.getalby.mobile/changelog.md
-# Exit: 0 reproducible; 1 not reproducible or ftbfs; 2 invalid input or no verdict (#1036); 130 stopped.
+# Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict (no YAML); 2 invalid input; 130 stopped.
 
-SCRIPT_NAME="albygo-v0.1.0_build.sh"
-SCRIPT_VERSION="v0.1.0"
+SCRIPT_NAME="albygo-v0.1.1_build.sh"
+SCRIPT_VERSION="v0.1.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -80,7 +80,6 @@ ws_lib_load() {
   echo "Library: $WS_LIB $WS_LIB_VERSION sha256: $WS_LIB_SHA256"
 }
 ws_lib_load
-WS_EXIT_FAIL=2   # #1036 (Danny): no verdict exits 2, like invalid input; ws_no_verdict is its only user
 
 APP_ID="com.getalby.mobile"
 REPO_URL="https://github.com/getAlby/go.git"
@@ -113,7 +112,7 @@ VERSION="" BINARY="" ARCH="" COMMIT_ARG="" MODE="" W="" TAG="" COMMIT="" SIGNER=
 MINSDK="" ABIS="" COUNTED=0 BG_PID="" SRC="" HASHES=() BUILD_LOCK_FILE="" WRAPPER_NOTE="" PAIRIP_NOTE=""
 declare -a OFFICIAL=() LABELS=() NCOUNT=() OFF_HASH=() BUILT_HASH=()
 
-nov() { ws_no_verdict "$1"; }   # runtime, network, tool or input problem: no YAML, exit 2
+nov() { ws_no_verdict "$1"; }   # runtime, network, tool or input problem: no YAML, exit 1
 inv() { ws_invalid "$1"; }      # invalid parameters: exit 2, no YAML
 
 ws_refuse_root
@@ -130,7 +129,7 @@ Usage: ${SCRIPT_NAME} [--binary <apk|dir>] [--version <v>] [--arch <abi>] [--com
   --commit         build this full 40-hex commit instead of tag v<version>
   --type           accepted for ABS compatibility; unused
   --help
-Exit codes: 0 reproducible, 1 not_reproducible/ftbfs, 2 invalid parameters or no verdict
+Exit codes: 0 reproducible, 1 not_reproducible/ftbfs or no verdict (no YAML), 2 invalid parameters
 EOF
 }
 
