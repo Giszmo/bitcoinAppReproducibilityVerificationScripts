@@ -17,6 +17,7 @@
 #   - GitHub release APK (arm64-v8a split or universal): ./gradlew assembleRelease (apkBuild);
 #   compare every ZIP entry, write results. Library ws-rb-core (#1023); build-lock.json (#1000).
 #   .env is not public: the JS bundle is built without it and its difference is counted.
+#   At exit the run's source tree and Gradle home (~24 GB) are removed; WS_KEEP=1 keeps them.
 # Changelog: script-notes/android/com.blitzwallet/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
 
@@ -184,7 +185,17 @@ fetch() {  # fetch URL OUT [SHA256]: no verdict on failure or mismatch
   [[ -z "${3:-}" ]] || { got="$(ws_sha256 "$2")"; [[ "$got" == "$3" ]] || { rm -f "$2"; nov "sha256 mismatch for $1: expected $3, got $got"; }; }
 }
 bg_wait() { local rc=0; "$@" & BG_PID=$!; wait "$BG_PID" || rc=$?; BG_PID=""; return $rc; }
-ws_cleanup_hook() { [[ -z "$BG_PID" ]] || { kill "$BG_PID"; wait "$BG_PID"; } 2>/dev/null || true; }
+# At exit, whatever the result: this run's containers first, then the two big trees it made in its own
+# workspace (source with node_modules and build outputs, Gradle home: ~24 GB). Logs, cmp/, build-lock/,
+# official/ and built/ stay. WS_KEEP=1 keeps everything.
+ws_cleanup_hook() {
+  local x
+  [[ -z "$BG_PID" ]] || { kill "$BG_PID"; wait "$BG_PID"; } 2>/dev/null || true
+  [[ -n "$W" && "$W" == "${WS_WORKDIR:-}" && "${WS_KEEP:-0}" != 1 ]] || return 0
+  for x in "${WS_CONTAINERS[@]}"; do ws_ctr rm -f "$x" &>/dev/null || true; done
+  big_rm || { ws_hand_back; big_rm; } || ws_warn "Could not remove ${W}/src and ${W}/gradle."
+}
+big_rm() { chmod -R u+w -- "${W}/src" "${W}/gradle" 2>/dev/null; rm -rf -- "${W}/src" "${W}/gradle" 2>/dev/null; }
 # logged LOG CMD...: output to the terminal and LOG; the command's exit code, or 90 if LOG was not written.
 logged() {
   local l="$1" rc=0; shift
@@ -197,12 +208,12 @@ ctr() {  # ctr STAGE LOG ARGS...: a named container (removed at exit) through lo
   ws_track_container "$n"
   logged "$l" "${CTR[@]}" run --rm --name "$n" --platform "$PLATFORM" "$@"
 }
-# failure_kind LOG: ws_gradle_failure_kind, plus Yarn/Metro network errors as infrastructure and
-# TypeScript/Babel/Metro errors as source errors.
+# failure_kind LOG: ws_gradle_failure_kind, plus Yarn/Gradle network errors as infrastructure and
+# TypeScript/Babel/Metro errors as source errors. The caller takes "source" from the Gradle step only.
 failure_kind() {
   local k; k="$(ws_gradle_failure_kind "$1")"
   if [[ "$k" == unknown ]]; then
-    if grep -qE 'ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|E5[0-9][0-9] |Could not (resolve|GET|download)|fetch failed|YN0001: .*(Request|RequestError|HTTPError)|YN0035' "$1" 2>/dev/null; then k="infra: network error"
+    if grep -qE 'ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|E5[0-9][0-9] |Could not (resolve|GET|download)|could not resolve plugin artifact|fetch failed|YN0001: .*(Request|RequestError|HTTPError)|YN0035' "$1" 2>/dev/null; then k="infra: network error"
     elif grep -qE 'SyntaxError: |Unable to resolve module|error TS[0-9]+:' "$1" 2>/dev/null; then k=source; fi
   fi
   echo "$k"
@@ -219,12 +230,13 @@ s="$($A/apksigner verify --print-certs "$1" 2>/dev/null | sed -n 's/^Signer #1 c
 echo "${n}|$(g versionName)|$(g versionCode)|$(g split)|${abi}|${min}|${s}"
 EOF
 
-probe() {  # probe APK: one |-separated line, see PROBE_SH
+probe() {  # probe APK: one |-separated line, see PROBE_SH. No verdict when the container fails.
   local d out
   d="$(cd "$(dirname "$1")" && pwd -P)"
   out="$(ws_ctr run --rm -v "${d}:/a:ro" --entrypoint sh "$WS_IMG" -c "$PROBE_SH" sh "/a/$(basename "$1")")" \
-    || nov "Could not run the APK probe container (${WS_IMG})."
-  printf '%s\n' "$out" | tail -n1
+    && out="$(printf '%s\n' "$out" | tail -n1)" && [[ "$out" == *'|'*'|'*'|'*'|'*'|'*'|'* ]] \
+    || nov "Could not run the APK probe container (${WS_IMG}) on ${1##*/}."
+  printf '%s\n' "$out"
 }
 gh_digest() {  # gh_digest RELEASE_JSON ASSET: GitHub's published sha256 of ASSET, or nothing
   tr -d ' \n' < "$1" | sed 's/{"url":"https:\/\/api\.github\.com\/repos\/[^"]*\/releases\/assets\//\n/g' \
@@ -249,7 +261,8 @@ fi
 declare -A SPLIT_OF=()
 base="" base_abi=""
 for f in "${GIVEN[@]}"; do
-  IFS='|' read -r pkg vn vc sp abi min sg < <(probe "$f") || true
+  pl="$(probe "$f")" || { WS_NO_VERDICT=1; exit 1; }  # nov in the subshell said why
+  IFS='|' read -r pkg vn vc sp abi min sg <<< "$pl"
   [[ -n "$pkg" ]] || inv "${f##*/} is not an APK (no manifest)."
   [[ "$pkg" == "$APP_ID" ]] || inv "Package mismatch: ${f##*/} is ${pkg}, expected ${APP_ID}."
   SPLIT_OF["$f"]="${sp#config.}|${vc}|${sg}|${abi}"
@@ -460,7 +473,8 @@ ftbfs_note=""
 if [[ "$rc" -ne 0 ]]; then
   [[ "$rc" -ne 90 && "$rc" -lt 128 ]] || nov "Build exited ${rc} (log not written, killed or stopped); no verdict."
   kind="$(failure_kind "${W}/build.log")"
-  [[ "$kind" == source ]] || nov "Build failed (exit ${rc}, ${kind}); not a source error, no verdict. Log: ${W}/build.log"
+  # ftbfs only from the Gradle step (exit 33): yarn install (31) and the keystore (32) are never the source.
+  [[ "$kind" == source && "$rc" -eq 33 ]] || nov "Build failed (exit ${rc}, ${kind}); not a source error in the Gradle step, no verdict. Log: ${W}/build.log"
   ws_error "The build reports a source error at ${COMMIT}."
   ftbfs_note="Blitz Wallet ${VERSION} (${SRC}): the ${TASK} build failed at ${REV_HOW}, commit ${COMMIT}, with a compiler or bundler error. Log: build.log"
 fi
@@ -541,7 +555,8 @@ else
   # Pair by each APK's split attribute, never by file name.
   declare -A BUILT_OF=()
   for b in "${W}"/built/r-*/splits/*.apk; do
-    IFS='|' read -r _ _ _ sp _ < <(probe "$b") || true; sp="${sp#config.}"; BUILT_OF["${sp:-base}"]="${b#"${W}"/}"
+    pl="$(probe "$b")" || { WS_NO_VERDICT=1; exit 1; }
+    IFS='|' read -r _ _ _ sp _ <<< "$pl"; sp="${sp#config.}"; BUILT_OF["${sp:-base}"]="${b#"${W}"/}"
   done
   for f in "${OFFICIAL[@]}"; do
     c="${SPLIT_OF[$f]}"; m="${BUILT_OF[${c:-base}]:-}"
@@ -553,7 +568,7 @@ fi
 
 ws_section "COMPARE"
 cat > "${W}/cmp.py" <<'EOF'
-import hashlib, os, re, subprocess, xml.etree.ElementTree as ET, zipfile
+import hashlib, os, re, struct, subprocess, xml.etree.ElementTree as ET, zipfile
 AN = '{http://schemas.android.com/apk/res/android}'
 PLAY = {'com.android.stamp.source': lambda v: v == 'https://play.google.com/store',
         'com.android.stamp.type': lambda v: v == 'STAMP_TYPE_DISTRIBUTION_APK',
@@ -561,6 +576,17 @@ PLAY = {'com.android.stamp.source': lambda v: v == 'https://play.google.com/stor
 SIG = re.compile(r'META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))')
 def fsha(p):
     with open(p, 'rb') as f: return hashlib.sha256(f.read()).hexdigest()
+def elf_secs(d):  # {section name: (type, flags, addr, size, content)}
+    c64, en = d[4] == 2, '<' if d[5] == 1 else '>'
+    off, (ent, num, sx) = struct.unpack_from(en + ('Q' if c64 else 'I'), d, 0x28 if c64 else 0x20)[0], struct.unpack_from(en + 'HHH', d, 0x3A if c64 else 0x2E)
+    sh = [struct.unpack_from(en + ('IIQQQQ' if c64 else 'IIIIII'), d, off + i * ent) for i in range(num)]
+    st = d[sh[sx][4]:sh[sx][4] + sh[sx][5]]
+    return {st[s[0]:st.index(b'\0', s[0])]: s[1:4] + (s[5], b'' if s[1] == 8 else d[s[4]:s[4] + s[5]]) for s in sh}
+def so_meta_only(x, y):  # every ELF section equal except the compiler string and the build ID
+    try:
+        sx, sy = elf_secs(x), elf_secs(y)
+        return x[:4] == b'\x7fELF' and sx.keys() == sy.keys() and all(sx[k] == sy[k] for k in sx if k not in (b'.comment', b'.note.gnu.build-id'))
+    except (struct.error, ValueError, IndexError): return False
 def entries(z): return {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}
 def decode(apk, d):
     if not os.path.isdir(d):
@@ -586,6 +612,7 @@ def decoded_same(off, bui, k, t):
         return n > 0 and mo == mb and moved(do) == moved(db)
     except (subprocess.CalledProcessError, ET.ParseError, OSError): return False
 cnt, acc, so = open('cmp/counted.txt', 'w'), open('cmp/accepted.txt', 'w'), set()
+meta = open('cmp/so-meta.txt', 'w')
 for line in open('cmp/pairs.txt'):
     off, bui = line.strip().split('|')
     lab = os.path.basename(off)
@@ -607,6 +634,7 @@ for line in open('cmp/pairs.txt'):
             acc.write(f'{lab}: {k} (Google Play labels only: stamp.source, stamp.type, derived.apk.id)\n'); continue
         where = 'only in official' if k not in b else 'only in built' if k not in a else 'differs'
         cnt.write(f'{lab}: {k} {where}\n'); nc += 1
+        if where == 'differs' and k.endswith('.so') and so_meta_only(a[k], b[k]): meta.write(f'{lab}: {k}\n')
     print(f'{lab}|{nc}|{fsha(off)}|{fsha(bui)}')
 open('cmp/so.txt', 'w').write(''.join(f'{s}\n' for s in sorted(so)))
 EOF
@@ -623,7 +651,7 @@ done <<< "$summary"
 ws_diff_preview "${W}/cmp/counted.txt"
 # D6: a resources.arsc that differs is shown decoded (apktool), line by line.
 for o in "${W}"/cmp/dec/*_o; do
-  [[ -d "$o/res" && -d "${o%_o}_b/res" ]] && diff -r "$o/res" "${o%_o}_b/res" | grep -E '^[<>]' | sed -E "s/^< +/official /; s/^> +/built /; s|^|${o##*/}: |" >> "${W}/cmp/res-diff.txt" || true
+  [[ -d "$o/res" && -d "${o%_o}_b/res" ]] && diff -r "$o/res" "${o%_o}_b/res" | grep -E '^[<>]' | sed -E "s/^< +/official /; s/^> +/built /; s|^|${o##*/}: |; s#(name=\"react_native_dev_server_ip\"[^>]*>)[^<]*#\1(the build machine's address, not shown)#" >> "${W}/cmp/res-diff.txt" || true
 done
 ws_diff_preview "${W}/cmp/res-diff.txt"
 # C11: native libraries in the official APK(s) that no CMake target of this build linked.
@@ -631,6 +659,10 @@ PREBUILT="$(grep -vxF -f "${W}/built/from-source.txt" "${W}/cmp/so.txt" 2>/dev/n
 [[ -s "${W}/cmp/so.txt" ]] && ws_info "C11: prebuilt native libraries, not rebuilt from source: ${PREBUILT:-none}"
 BUNDLE_NOTE=""
 grep -q ': assets/index.android.bundle ' "${W}/cmp/counted.txt" && BUNDLE_NOTE=" assets/index.android.bundle is counted: upstream's .env is not public, so the bundle was built without ${ENV_KEYS:-it}; publishing the non-secret values would let it match."
+
+n_so="$(grep -cE '\.so differs$' "${W}/cmp/counted.txt" || true)" n_meta="$(grep -c . "${W}/cmp/so-meta.txt" || true)" SO_NOTE=""
+[[ "$n_meta" -eq 0 ]] || SO_NOTE=" ${n_meta} of the ${n_so} differing native libraries differ only in .comment (the compiler's name and version) and .note.gnu.build-id: every other ELF section is identical (checked section by section; list in cmp/so-meta.txt). They still count."
+[[ -z "$SO_NOTE" ]] || ws_info "${SO_NOTE# }"
 
 ws_section "RESULT"
 if [[ "$COUNTED" -eq 0 ]]; then verdict=reproducible; ws_ok "VERDICT: REPRODUCIBLE"
@@ -643,6 +675,6 @@ ws_write_yaml "$verdict" "Blitz Wallet ${VERSION} (${VCODE}) ${SRC} vs ${REV_HOW
 Build: ${how}; no release CI upstream, so the developer's paths as the official libraries record them (${SRC_DIR}, Gradle home ${DEV_HOME}/.gradle), Node 20.20.2 (ci.yml), Yarn from packageManager, Gradle on Zulu JDK 21.0.10 with JDK 17.0.20.1 as its toolchain.
 Inputs not in git: .env (react-native-dotenv; the app reads ${ENV_KEYS:-none}) left empty, as its values are not public.${BUNDLE_NOTE} MAPS_API_KEY (secrets.properties) read from the official manifest, where it is public. ${GS_NOTE}. Release signing: a throwaway key (signature only).
 Not rebuilt from source (C11): prebuilt native libraries ${PREBUILT:-none}.
-Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(cut -d' ' -f2- "${W}/cmp/counted.txt" | head -n5 | paste -sd';' -)")$([[ -s "${W}/cmp/res-diff.txt" ]] && echo ". Decoded resources: $(head -n4 "${W}/cmp/res-diff.txt" | sed 's/^[^:]*: //' | paste -sd' ' -)"). Accepted (WS #574): ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match)." "${HASHES[@]}"
+Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(cut -d' ' -f2- "${W}/cmp/counted.txt" | head -n5 | paste -sd';' -)")$([[ -s "${W}/cmp/res-diff.txt" ]] && echo ". Decoded resources: $(head -n4 "${W}/cmp/res-diff.txt" | sed 's/^[^:]*: //' | paste -sd' ' -)"). Accepted (WS #574): ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match).${SO_NOTE}" "${HASHES[@]}"
 [[ "$verdict" == reproducible ]] && exit 0
 exit 1
