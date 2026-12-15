@@ -93,10 +93,14 @@ declare -A REV_PIN=([0.7.17-148]=75ad7b30f5bcc4cf37d051512fefbb5f2feae6ec)
 # Probe image (aapt/apksigner in build-tools 29.0.3), pinned by digest.
 WS_IMG="docker.io/walletscrutiny/android@sha256:eabd60543f19831feef6db22e9a1ada0ef469eef723119f1c96bd836198614c3"
 # Upstream's only workflow (ci.yml) uses Node "20"; package.json pins Yarn 3.6.4 (packageManager,
-# Corepack); React Native 0.81 needs JDK 17.
+# Corepack). Gradle runs on JDK 21, with JDK 17 as the toolchain React Native sets for Kotlin modules:
+# the official dex has no com.horcrux.svg.VirtualViewManager$2, the switch-map class javac 17 writes
+# for a nested enum and javac 21 does not. With JDK 21 all dex files match (tested on 0.7.17).
 NODE_PIN="docker.io/library/node:20.20.2-bookworm@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5"
 JDK_URL="https://cdn.azul.com/zulu/bin/zulu17.68.203-ca-jdk17.0.20.1-linux_x64.tar.gz"
 JDK_SHA256="4ef843383724c7cee278b90aabe41c9ae172a3b2584ab0e086857bb536ef060f"
+JDK21_URL="https://cdn.azul.com/zulu/bin/zulu21.48.15-ca-jdk21.0.10-linux_x64.tar.gz"
+JDK21_SHA256="7f15f667580a8977962dc0a709cf2a097cc71244614fad3f236debce9d1c2670"
 CT_URL="https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
 CT_SHA256="2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258"
 APKTOOL_URL="https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar"
@@ -317,7 +321,7 @@ n=0; for f in "${OFFICIAL[@]}"; do
   [[ "$f" -ef "${W}/official/${f##*/}" ]] || cp "$f" "${W}/official/${f##*/}"; n=$((n + 1))
 done
 
-ws_section "TOOLS IMAGE (node 20.20.2 by digest; Zulu JDK 17, cmdline-tools, apktool, bundletool by sha256)"
+ws_section "TOOLS IMAGE (node 20.20.2 by digest; Zulu JDK 17 and 21, cmdline-tools, apktool, bundletool by sha256)"
 fetch "$APKTOOL_URL" "${W}/tools/apktool.jar" "$APKTOOL_SHA256"
 fetch "$BUNDLETOOL_URL" "${W}/tools/bundletool.jar" "$BUNDLETOOL_SHA256"
 cat > "${W}/tools/Containerfile" <<EOF
@@ -326,6 +330,8 @@ ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8
 RUN apt-get update && apt-get install -y --no-install-recommends git unzip zip curl ca-certificates python3 && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/jdk.tgz "${JDK_URL}" && echo "${JDK_SHA256}  /tmp/jdk.tgz" | sha256sum -c - \\
  && mkdir -p /opt/jdk17 && tar -xzf /tmp/jdk.tgz -C /opt/jdk17 --strip-components=1 && rm /tmp/jdk.tgz
+RUN curl -fsSL -o /tmp/jdk.tgz "${JDK21_URL}" && echo "${JDK21_SHA256}  /tmp/jdk.tgz" | sha256sum -c - \\
+ && mkdir -p /opt/jdk21 && tar -xzf /tmp/jdk.tgz -C /opt/jdk21 --strip-components=1 && rm /tmp/jdk.tgz
 ENV JAVA_HOME=/opt/jdk17 ANDROID_HOME=${SDK} ANDROID_SDK_ROOT=${SDK}
 ENV PATH=/opt/jdk17/bin:${SDK}/cmdline-tools/latest/bin:\${PATH}
 RUN mkdir -p ${SDK}/cmdline-tools && curl -fsSL -o /tmp/ct.zip "${CT_URL}" && echo "${CT_SHA256}  /tmp/ct.zip" | sha256sum -c - \\
@@ -359,6 +365,7 @@ ws_info "MAPS_API_KEY read from the official manifest (secrets.properties)."
 
 ws_section "SOURCE (clone in a container; the revision with the APK's versionName and versionCode)"
 # shellcheck disable=SC2046
+rc=0
 ctr clone "${W}/clone.log" $(ws_user_flags) -e HOME=/tmp -v "${W}:/w" -w /w --entrypoint sh "$TOOLS_IMG" -c '
   set -u; v="$1" c="$2" pin="$4" t="Android-v$1"
   git clone --quiet --filter=blob:none --no-checkout "$3" src || exit 10
@@ -397,7 +404,7 @@ ctr clone "${W}/clone.log" $(ws_user_flags) -e HOME=/tmp -v "${W}:/w" -w /w --en
     [ "$k" != tag ] || git tag -v "$t" 2>&1 | tail -n2 || true
     git verify-commit HEAD >/dev/null 2>&1 && echo "Commit signature: valid." || echo "Commit signature: not verified."
   } > ../tag.txt
-' sh "$VERSION" "$VCODE" "$REPO_URL" "${REV_PIN[${VERSION}-${VCODE}]:-}"; rc=$?
+' sh "$VERSION" "$VCODE" "$REPO_URL" "${REV_PIN[${VERSION}-${VCODE}]:-}" || rc=$?
 case "$rc" in
   0) ;;
   20) nov "No revision upstream has versionName ${VERSION}, versionCode ${VCODE} in android/app/build.gradle." ;;
@@ -438,12 +445,12 @@ ctr build "${W}/build.log" $(ws_user_flags) -e HOME="$DEV_HOME" -e GRADLE_USER_H
   -e MY_STORE_PASSWORD=wsthrowaway -e MY_KEY_PASSWORD=wsthrowaway \
   -v "${W}/src:${SRC_DIR}" -v "${W}/gradle:${DEV_HOME}/.gradle" -v "${W}/built:/out" -w "$SRC_DIR" --entrypoint bash "$TOOLS_IMG" -c '
   set -eu
-  echo "node $(node --version), yarn $(yarn --version), $(java -version 2>&1 | head -n1)"
+  echo "node $(node --version), yarn $(yarn --version), toolchain $(java -version 2>&1 | head -n1), Gradle on $(/opt/jdk21/bin/java -version 2>&1 | head -n1)"
   yarn install --immutable || exit 31
   git diff --quiet -- package.json yarn.lock || { echo "package.json or yarn.lock changed during install"; exit 31; }
   keytool -genkeypair -keystore android/app/my-release-key.keystore -alias my-key-alias -storepass wsthrowaway -keypass wsthrowaway \
     -keyalg RSA -keysize 2048 -validity 3650 -dname CN=wsthrowaway >/dev/null 2>&1 || exit 32
-  cd android && ./gradlew "$1" --no-daemon --stacktrace || exit 33
+  cd android && JAVA_HOME=/opt/jdk21 PATH="/opt/jdk21/bin:$PATH" ./gradlew "$1" --no-daemon --stacktrace -Porg.gradle.java.installations.paths=/opt/jdk17 || exit 33
   if [ "$1" = bundleRelease ]; then cp app/build/outputs/bundle/release/app-release.aab /out/
   else cp app/build/outputs/apk/release/*.apk /out/; fi
   cd .. && find . -path "*/.cxx/*" -name build.ninja -exec grep -ohE "^build [^ :]+\.so: [A-Z_]*SHARED_LIBRARY_LINKER" {} + \
@@ -633,7 +640,7 @@ results "$verdict"
 if [[ "$MODE" == play ]]; then how="package.json's playstoreBuild (yarn install --immutable, ./gradlew bundleRelease); every given split rendered with bundletool 1.18.3 and paired by its split attribute"
 else how="package.json's apkBuild (yarn install --immutable, ./gradlew assembleRelease), app-${ARCH}-release.apk"; fi
 ws_write_yaml "$verdict" "Blitz Wallet ${VERSION} (${VCODE}) ${SRC} vs ${REV_HOW}, commit ${COMMIT}.${TREE_NOTE:+ ${TREE_NOTE}}${GH_NOTE:+ ${GH_NOTE}}
-Build: ${how}; no release CI upstream, so the developer's paths as the official libraries record them (${SRC_DIR}, Gradle home ${DEV_HOME}/.gradle), Node 20.20.2 (ci.yml), Yarn from packageManager, Zulu JDK 17.0.20.1.
+Build: ${how}; no release CI upstream, so the developer's paths as the official libraries record them (${SRC_DIR}, Gradle home ${DEV_HOME}/.gradle), Node 20.20.2 (ci.yml), Yarn from packageManager, Gradle on Zulu JDK 21.0.10 with JDK 17.0.20.1 as its toolchain.
 Inputs not in git: .env (react-native-dotenv; the app reads ${ENV_KEYS:-none}) left empty, as its values are not public.${BUNDLE_NOTE} MAPS_API_KEY (secrets.properties) read from the official manifest, where it is public. ${GS_NOTE}. Release signing: a throwaway key (signature only).
 Not rebuilt from source (C11): prebuilt native libraries ${PREBUILT:-none}.
 Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(cut -d' ' -f2- "${W}/cmp/counted.txt" | head -n5 | paste -sd';' -)")$([[ -s "${W}/cmp/res-diff.txt" ]] && echo ". Decoded resources: $(head -n4 "${W}/cmp/res-diff.txt" | sed 's/^[^:]*: //' | paste -sd' ' -)"). Accepted (WS #574): ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match)." "${HASHES[@]}"
