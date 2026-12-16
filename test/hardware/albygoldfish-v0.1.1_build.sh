@@ -386,7 +386,7 @@ if [[ -n "$OURS_SHA" && "$OURS_SHA" != N/A ]]; then
   else
     printf '%s\n' "${LINK/ -o .pio\/build\/${PIO_ENV}\/firmware.elf / -o .pio/build/${PIO_ENV}/map.elf -Wl,-Map=.pio/build/${PIO_ENV}/firmware.map }" > "${W}/link-map.sh"
     rc=0
-    in_ctr 'cd "$1" && PATH="$HOME/.platformio/packages/toolchain-rp2040-earlephilhower/bin:$PATH" bash "$HOME/link-map.sh" && cp ".pio/build/$2/firmware.map" "$HOME/firmware.map" && cmp -s ".pio/build/$2/map.elf" ".pio/build/$2/firmware.elf" && arm-none-eabi-readelf -S -W ".pio/build/$2/firmware.elf" > "$HOME/sections.txt"' "$FWD" "$PIO_ENV" || rc=$?
+    in_ctr 'cd "$1" && export PATH="$HOME/.platformio/packages/toolchain-rp2040-earlephilhower/bin:$PATH" && bash "$HOME/link-map.sh" && cp ".pio/build/$2/firmware.map" "$HOME/firmware.map" && cmp -s ".pio/build/$2/map.elf" ".pio/build/$2/firmware.elf" && arm-none-eabi-readelf -S -W ".pio/build/$2/firmware.elf" > "$HOME/sections.txt"' "$FWD" "$PIO_ENV" || rc=$?
     if [[ "$rc" == 0 ]]; then
       echo "Relinked with -Wl,-Map: the ELF is identical to the build's firmware.elf. Map: ${W}/firmware.map"
       in_ctr 'cd "$1" && python3 - "$HOME/firmware.map" "$HOME/.platformio/packages/" "$HOME/sections.txt" > "$HOME/prebuilt.txt" <<"PY"
