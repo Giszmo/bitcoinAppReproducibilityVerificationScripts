@@ -442,7 +442,7 @@ for dev in "${DEVICES[@]}"; do
     cmp -s maixpy.elf /tmp/ws.elf || exit 6
     grep -oE "[^ ()]+\.a\([^)]+\)" /tmp/ws.map | sort -u' sh "$dev" > "${W}/linkmap_${dev}.txt" 2> /dev/null < /dev/null || lrc=$?
   case "$lrc" in
-    0) LINKED[$dev]="$(grep -oE 'kendryte_sdk/libs/[A-Za-z0-9_]+\.a' "${W}/linkmap_${dev}.txt" | sort | uniq -c | awk '{printf "%s (%s objects) ", substr($2, 19), $1}')"
+    0) LINKED[$dev]="$(grep -oE 'kendryte_sdk/libs/[A-Za-z0-9_]+\.a' "${W}/linkmap_${dev}.txt" | sort | uniq -c | awk '{printf "%s (%s objects) ", substr($2, 19), $1}' || true)"
        LINKED[$dev]="${LINKED[$dev]:-none}; all archive members: linkmap_${dev}.txt" ;;
     3|4) LINKED[$dev]="(no link map: no build folder or link command in the image, exit ${lrc})" ;;
     5) LINKED[$dev]="(no link map: the relink failed)" ;;
