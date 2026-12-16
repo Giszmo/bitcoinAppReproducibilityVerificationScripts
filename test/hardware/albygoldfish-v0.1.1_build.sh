@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# albygoldfish-v0.1.0_build.sh - Alby Goldfish firmware (albygoldfish) reproducible build verification
-# Version:          v0.1.0
+# albygoldfish-v0.1.1_build.sh - Alby Goldfish firmware (albygoldfish) reproducible build verification
+# Version:          v0.1.1
 # Last modified by: Claude Opus 5.5 for Danny Garcia
 # Last modified on: 2026-12-16
 # Organization:     WalletScrutiny.com
@@ -8,7 +8,7 @@
 # Project:          https://github.com/getAlby/goldfish
 # Disclaimer: provided as-is, without warranty, for reproducible-build verification only. Review before
 #   running. This is not a security audit. It never touches a device.
-# Usage: albygoldfish-v0.1.0_build.sh --version VERSION [--binary PATH] [--arch rp2350] [--type firmware]
+# Usage: albygoldfish-v0.1.1_build.sh --version VERSION [--binary PATH] [--arch rp2350] [--type firmware]
 # Steps:
 #   1. Resolve tag vVERSION; fetch it with its .git in a container, at the path upstream's CI uses
 #      (/home/runner/work/goldfish/goldfish), so version.py writes the tag into the firmware.
@@ -22,17 +22,17 @@
 #      nothing set aside.
 #   5. Report only, never the verdict: the link is redone with a link map, and every prebuilt file that
 #      gives bytes to the firmware (libpico.a, libc, libgcc, ...) is listed with its sha256.
-#   6. ws-buildlock (#1000) records the build: build-lock/build-lock.json in the workspace.
-# Known gap: ws-buildlock reads no PlatformIO packages. build-lock.json holds only the binaries committed in
-#   the checkout; the packages PlatformIO installed (platform, Arduino core, pico-sdk, libwally, LVGL,
-#   toolchain, scons) are listed in platformio-packages.txt in the workspace instead.
+# No build-lock.json: ws-buildlock 0.4.0 (#1000) reads no PlatformIO packages, and on this checkout it would
+#   record only Dove's companion/src-tauri/Cargo.lock, which is not the firmware's. The packages PlatformIO
+#   installed (platform, Arduino core, pico-sdk, libwally, LVGL, toolchain, scons) are listed in
+#   platformio-packages.txt in the workspace instead.
 # Library ws-rb-core (#1023). No verdict (no YAML, exit 1) for anything that is not the source's fault:
 #   network, mirror, registry, runtime, host, a bad official file, an archive that fails toolchain.sha256,
 #   or a build failure without a compiler, linker or heap-budget error (#1036).
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input, root or no library; 130 stopped.
 
-SCRIPT_NAME="albygoldfish-v0.1.0_build.sh"
-SCRIPT_VERSION="v0.1.0"
+SCRIPT_NAME="albygoldfish-v0.1.1_build.sh"
+SCRIPT_VERSION="v0.1.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -100,13 +100,10 @@ PIO_ENV="rp2350_touch_lcd_2"
 R=/home/runner
 SRC="$R/work/goldfish/goldfish"
 FWD="$SRC/firmware"
-# scripts/rb/ws-buildlock.sh 0.4.0 (#1000), by commit and sha256.
-BUILDLOCK_REV=0a995d9fa779ac6083b30a5269a689643d6b26b2
-BUILDLOCK_SHA=9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97
 
 usage() {
   cat <<'USAGE'
-albygoldfish-v0.1.0_build.sh - verify the Alby Goldfish firmware.uf2 of a release
+albygoldfish-v0.1.1_build.sh - verify the Alby Goldfish firmware.uf2 of a release
 
   --version   Required. Goldfish release, e.g. 0.5.2 (tag v0.5.2)
   --binary    Optional. The official firmware.uf2, or a directory holding it.
@@ -114,7 +111,7 @@ albygoldfish-v0.1.0_build.sh - verify the Alby Goldfish firmware.uf2 of a releas
   --arch      Accepted for ABS compatibility; the only arch is rp2350
   --type      Accepted for ABS compatibility; the only type is firmware
 
-Example: albygoldfish-v0.1.0_build.sh --version 0.5.2
+Example: albygoldfish-v0.1.1_build.sh --version 0.5.2
 USAGE
 }
 
@@ -191,11 +188,6 @@ fetch() {
     *) ws_no_verdict "download failed (${rc}${out:+, HTTP $out}): $1" ;;
   esac
 }
-
-# Fetched now, so a network failure ends the run before the long build.
-fetch "https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/${BUILDLOCK_REV}/scripts/rb/ws-buildlock.sh" ws-buildlock.sh \
-  || ws_no_verdict "ws-buildlock.sh ${BUILDLOCK_REV} not found on GitLab"
-[[ "$(ws_sha256 "${W}/ws-buildlock.sh")" == "$BUILDLOCK_SHA" ]] || ws_no_verdict "ws-buildlock.sh ${BUILDLOCK_REV} is not sha256 ${BUILDLOCK_SHA}"
 
 # ---- Source -------------------------------------------------------------------
 ws_section "Source"
@@ -318,10 +310,10 @@ else
   [[ -s "${BUILT}/firmware.uf2" ]] || ws_no_verdict "the build ended without firmware.uf2. See ${W}/build.log"
   cp -- "${BUILT}/firmware.uf2" "$OURS"
   # release.yml's two checks after the build. Every package fetched by URL must be one checked above; the
-  # list of all packages is the record ws-buildlock cannot make (#1000).
+  # list of all packages stands in for build-lock.json, which ws-buildlock cannot make (#1000).
   rc=0
   in_ctr 'cd "$1" && python3 - "$HOME/.platformio/packages" .pio/libdeps > "$HOME/platformio-packages.txt" <<"PY"
-import glob, json, os, sys
+import glob, json, os, subprocess, sys
 listed = {l.split()[1] for l in open("toolchain.sha256") if l.strip() and not l.startswith("#")}
 bad = 0
 for f in sorted(glob.glob(sys.argv[1] + "/*/.piopm") + glob.glob(sys.argv[2] + "/*/*/.piopm")):
@@ -329,6 +321,13 @@ for f in sorted(glob.glob(sys.argv[1] + "/*/.piopm") + glob.glob(sys.argv[2] + "
     print("%-40s %-28s %s" % (m.get("name"), m.get("version"), uri or "registry: " + str((m.get("spec") or {}).get("owner")) + "/" + str((m.get("spec") or {}).get("name"))))
     if uri.startswith("http") and ".git" not in uri and uri not in listed:
         print("NOT IN toolchain.sha256: " + uri); bad = 1
+# Packages PlatformIO cloned with git keep .git and get no .piopm: the platform, the Arduino core, libwally.
+for g in sorted(glob.glob(os.path.dirname(sys.argv[1]) + "/platforms/*/.git") + glob.glob(sys.argv[1] + "/*/.git") + glob.glob(sys.argv[2] + "/*/*/.git")):
+    d = os.path.dirname(g)
+    def git(*a): return subprocess.run(("git", "-C", d) + a, capture_output=True, text=True).stdout.strip()
+    print("%-40s %-28s git %s %s" % (os.path.basename(d), "", git("config", "remote.origin.url"), git("rev-parse", "HEAD")))
+    for l in git("submodule", "status", "--recursive").splitlines():
+        q = l.split(); print("  submodule %-36s %s" % (q[1], q[0].lstrip("+-U")))
 sys.exit(3 if bad else 0)
 PY' "$FWD" || rc=$?
   cat "${W}/platformio-packages.txt" 2>/dev/null || true
@@ -357,18 +356,18 @@ if [[ -z "$VERDICT" ]]; then
 import struct, sys
 a, b = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
 if len(a) != len(b): print("size: official %d B, ours %d B" % (len(a), len(b)))
-def where(x, i):
+def where(x, i):   # (block, area), and the flash address of a payload byte
     k, o = divmod(i, 512); blk = x[k * 512:k * 512 + 512]
-    if len(blk) < 32: return k, "past the end"
+    if len(blk) < 32: return (k, "past the end"), None
     addr, size = struct.unpack_from("<II", blk, 12)
-    if 32 <= o < 32 + size: return k, "payload, flash 0x%08x" % (addr + o - 32)
-    return k, "header" if o < 32 else "block padding or end magic"
+    if 32 <= o < 32 + size: return (k, "payload"), addr + o - 32
+    return (k, "header" if o < 32 else "block padding or end magic"), None
 i, n = 0, min(len(a), len(b))
 while i < n:
     if a[i] == b[i]: i += 1; continue
-    j, w = i, where(b, i)
-    while j < n and a[j] != b[j] and where(b, j) == w: j += 1
-    print("offset %d-%d (%d B): block %d, %s" % (i, j - 1, j - i, w[0], w[1]))
+    j, (w, at) = i, where(b, i)
+    while j < n and a[j] != b[j] and where(b, j)[0] == w: j += 1
+    print("offset %d-%d (%d B): block %d, %s%s" % (i, j - 1, j - i, w[0], w[1], "" if at is None else ", flash from 0x%08x" % at))
     i = j
 PY' >> "$DIFF_FILE" || ws_warn "could not list the differing ranges" ;;
     *) ws_no_verdict "could not compare the files (cmp exit ${cmp_rc})" ;;
@@ -378,6 +377,7 @@ fi
 # ---- Prebuilt parts (report only) ------------------------------------------------
 # The link is run once more, by hand, with a link map; the verdict build above is left as upstream runs it.
 # Which prebuilt files count under Luis's rule is open: listed, never folded into the verdict.
+MAP_OK=0
 if [[ -n "$OURS_SHA" && "$OURS_SHA" != N/A ]]; then
   ws_section "Prebuilt parts in the firmware (link map; report only)"
   LINK="$(grep -m1 -E " -o \.pio/build/${PIO_ENV}/firmware\.elf " "${W}/build.log" || true)"
@@ -386,49 +386,49 @@ if [[ -n "$OURS_SHA" && "$OURS_SHA" != N/A ]]; then
   else
     printf '%s\n' "${LINK/ -o .pio\/build\/${PIO_ENV}\/firmware.elf / -o .pio/build/${PIO_ENV}/map.elf -Wl,-Map=.pio/build/${PIO_ENV}/firmware.map }" > "${W}/link-map.sh"
     rc=0
-    in_ctr 'cd "$1" && PATH="$HOME/.platformio/packages/toolchain-rp2040-earlephilhower/bin:$PATH" bash "$HOME/link-map.sh" && cp ".pio/build/$2/firmware.map" "$HOME/firmware.map" && cmp -s ".pio/build/$2/map.elf" ".pio/build/$2/firmware.elf"' "$FWD" "$PIO_ENV" || rc=$?
+    in_ctr 'cd "$1" && PATH="$HOME/.platformio/packages/toolchain-rp2040-earlephilhower/bin:$PATH" bash "$HOME/link-map.sh" && cp ".pio/build/$2/firmware.map" "$HOME/firmware.map" && cmp -s ".pio/build/$2/map.elf" ".pio/build/$2/firmware.elf" && arm-none-eabi-readelf -S -W ".pio/build/$2/firmware.elf" > "$HOME/sections.txt"' "$FWD" "$PIO_ENV" || rc=$?
     if [[ "$rc" == 0 ]]; then
       echo "Relinked with -Wl,-Map: the ELF is identical to the build's firmware.elf. Map: ${W}/firmware.map"
-      in_ctr 'cd "$1" && python3 - "$HOME/firmware.map" "$HOME/.platformio/packages/" > "$HOME/prebuilt.txt" <<"PY"
+      in_ctr 'cd "$1" && python3 - "$HOME/firmware.map" "$HOME/.platformio/packages/" "$HOME/sections.txt" > "$HOME/prebuilt.txt" <<"PY"
 import collections, hashlib, os, re, sys
 lines = open(sys.argv[1]).read().splitlines()
 pk = sys.argv[2]
+# Output sections from readelf -S: allocated PROGBITS are bytes in the image; allocated NOBITS (.bss, heap,
+# stack) only reserve RAM and are counted apart; the rest (debug, comments) is not in the firmware.
+kind = {}
+for l in open(sys.argv[3]):
+    t = l.split("]", 1)[1].split() if l.lstrip().startswith("[") and "]" in l else []
+    if len(t) == 10 and "A" in t[6]: kind[t[0]] = "img" if t[1] != "NOBITS" else "ram"
+if not kind: sys.exit("no allocated sections in the readelf output")
 start = next(i for i, l in enumerate(lines) if l.startswith("Linker script and memory map"))
-kept, members, loaded = collections.Counter(), collections.defaultdict(set), []
-out, pend = "", False
+kept, ram, members, loaded = collections.Counter(), collections.Counter(), collections.defaultdict(set), []
+out = ""
 rx = re.compile(r"^\s+(\S+\s+)?0x[0-9a-f]+\s+0x([0-9a-f]+)\s+(\S+)$")
 for l in lines[start:]:
     if l.startswith("LOAD "): loaded.append(os.path.normpath(l[5:].strip())); continue
     if l and not l[0].isspace(): out = l.split()[0]; continue
     m = rx.match(l)
-    if not m or out.startswith((".debug", ".comment", ".ARM.attributes", ".stab", ".note")): continue
+    if not m or out not in kind: continue
     size, path = int(m.group(2), 16), m.group(3)
     a = re.match(r"^(.*?)\((.*)\)$", path)
     f = os.path.normpath(a.group(1) if a else path)
-    if size: kept[f] += size; a and members[f].add(a.group(2))
+    if not size: continue
+    if kind[out] == "ram": ram[f] += size; continue
+    kept[f] += size; a and members[f].add(a.group(2))
 def name(f): return f.replace(pk, "packages/")
 seen = set()
-for f in loaded + sorted(kept):
+for f in loaded + sorted(kept) + sorted(ram):
     if f in seen or f.startswith(".pio/") or not os.path.isfile(f): continue
     seen.add(f)
     h = hashlib.sha256(open(f, "rb").read()).hexdigest()
-    what = "%8d B kept, %3d members" % (kept[f], len(members[f])) if kept[f] else "     nothing kept"
-    print("%s  %s  %s" % (what, h, name(f)))
-PY' "$FWD" && cat "${W}/prebuilt.txt" || ws_warn "could not read the link map"
+    what = "%8d B in the image, %3d members" % (kept[f], len(members[f])) if kept[f] else "      nothing in the image"
+    print("%s, %6d B RAM reserved  %s  %s" % (what, ram[f], h, name(f)))
+PY' "$FWD" && cat "${W}/prebuilt.txt" && MAP_OK=1 || ws_warn "could not read the link map"
     else
       ws_warn "relinking with a map failed or gave another ELF (exit $rc); no link map"
     fi
   fi
   echo "Generated data in the source, not rebuilt here: firmware/src/app/word_model.h (handwriting model, int8 weights) $(ws_sha256 "${H}/firmware/src/app/word_model.h")"
-fi
-
-# ---- build-lock (#1000) ------------------------------------------------------------
-if [[ "$VERDICT" != ftbfs ]]; then
-  ws_section "build-lock"
-  in_ctr 'bash "$HOME/ws-buildlock.sh" --out "$HOME/build-lock" --src "$1" --app-id "$2" --version "$3" --platform hardware --commit "$4"' \
-    "$SRC" "$APP_ID" "$VERSION" "$COMMIT" || ws_warn "ws-buildlock.sh failed; no build-lock.json"
-  [[ ! -f "${W}/build-lock/build-lock.json" ]] || echo "Upload with the verification: ${W}/build-lock/build-lock.json"
-  echo "ws-buildlock reads no PlatformIO packages; they are in ${W}/platformio-packages.txt"
 fi
 
 # ---- Verdict -------------------------------------------------------------------
@@ -440,8 +440,9 @@ esac
 NOTES="Alby Goldfish ${VERSION} firmware.uf2: ${TAG} (${COMMIT}, ${TAG_TYPE} tag) built as upstream's release.yml does: PlatformIO from the hash-pinned requirements, every archive checked against firmware/toolchain.sha256, then pio run, in python:3.12 pinned by digest.
 Official file matches the release's SHA256SUMS (not signed; the GitHub build attestation is not checked).
 No signature in the firmware and no secure boot: nothing set aside.
-Prebuilt files that give bytes to the firmware (e.g. the Arduino core's libpico.a, the toolchain's libc and libgcc) are listed in the log with their sha256; they are not rebuilt here.
-build-lock.json holds only the checkout's committed binaries; ws-buildlock reads no PlatformIO packages (#1000)."
+No build-lock.json: ws-buildlock reads no PlatformIO packages (#1000)."
+[[ "$VERDICT" == ftbfs ]] || NOTES+=$'\n'"The PlatformIO packages the build installed are listed in the log."
+[[ "$MAP_OK" != 1 ]] || NOTES+=$'\n'"Prebuilt files that give bytes to the firmware (e.g. the Arduino core's libpico.a, the toolchain's libc and libgcc) are listed in the log with their sha256, from a link map; they are not rebuilt here."
 if [[ "$VERDICT" == ftbfs ]]; then NOTES+=$'\n'"Build failed: ${FTBFS_KIND}"
 else NOTES+=$'\n'"Compared: every byte of firmware.uf2. Official ${OFF_SHA}, ours ${OURS_SHA}."; fi
 
