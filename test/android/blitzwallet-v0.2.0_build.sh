@@ -185,10 +185,9 @@ fetch() {  # fetch URL OUT [SHA256]: no verdict on failure or mismatch
   [[ -z "${3:-}" ]] || { got="$(ws_sha256 "$2")"; [[ "$got" == "$3" ]] || { rm -f "$2"; nov "sha256 mismatch for $1: expected $3, got $got"; }; }
 }
 bg_wait() { local rc=0; "$@" & BG_PID=$!; wait "$BG_PID" || rc=$?; BG_PID=""; return $rc; }
-# At exit, whatever the result: this run's containers first, then the two big trees it made in its own
-# workspace (source with node_modules and build outputs, Gradle home: ~24 GB), and once pairing worked,
-# every built APK that was not compared. Logs, cmp/, build-lock/, official/, the AAB and the compared
-# APKs stay. WS_KEEP=1 keeps everything.
+# At exit, whatever the result (WS_KEEP=1 keeps all): this run's containers, src/ and gradle/ (~24 GB),
+# and once pairing worked, a.apks and every built APK not compared. Logs, cmp/, build-lock/, official/,
+# the AAB stay.
 ws_cleanup_hook() {
   local x
   [[ -z "$BG_PID" ]] || { kill "$BG_PID"; wait "$BG_PID"; } 2>/dev/null || true
@@ -199,10 +198,10 @@ ws_cleanup_hook() {
   apk_rm || { ws_hand_back; apk_rm; } || ws_warn "Could not remove the built APKs that were not compared."
 }
 big_rm() { chmod -R u+w -- "${W}/src" "${W}/gradle" 2>/dev/null; rm -rf -- "${W}/src" "${W}/gradle" 2>/dev/null; }
-apk_rm() {  # every built APK not named in cmp/pairs.txt
-  local x rc=0
+apk_rm() {  # every built APK not named in cmp/pairs.txt, and a.apks
+  local x rc=0; [[ -s "${W}/cmp/pairs.txt" ]] || return 0
   while read -r x; do grep -qxF -- "${x#"${W}"/}" <(cut -d'|' -f2 "${W}/cmp/pairs.txt") || rm -f -- "$x" 2>/dev/null || rc=1
-  done < <(find "${W}/built" -name '*.apk' -type f); return $rc
+  done < <(find "${W}/built" -type f \( -name '*.apk' -o -name a.apks \)); return $rc
 }
 # logged LOG CMD...: output to the terminal and LOG; the command's exit code, or 90 if LOG was not written.
 logged() {
@@ -601,6 +600,13 @@ def so_meta_only(x, y):  # headers and every ELF section equal except the compil
         sx, sy = elf_secs(x), elf_secs(y)
         return x[:4] == b'\x7fELF' and elf_head(x) == elf_head(y) and sx.keys() == sy.keys() and all(sx[k] == sy[k] for k in sx if k not in (b'.comment', b'.note.gnu.build-id'))
     except (struct.error, ValueError, IndexError): return False
+def dex_id(d):
+    n, o = struct.unpack_from('<II', d, 0x38); s = set()
+    for p in struct.unpack_from(f'<{n}I', d, o):
+        while d[p] & 0x80: p += 1
+        s.add(d[p + 1:d.index(b'\0', p + 1)])
+    return struct.unpack_from('<12I', d, 0x38)[::2], s
+DEX = re.compile(r'classes\d*\.dex')
 def entries(z): return {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}
 def decode(apk, d):
     if not os.path.isdir(d):
@@ -626,7 +632,7 @@ def decoded_same(off, bui, k, t):
         return n > 0 and mo == mb and moved(do) == moved(db)
     except (subprocess.CalledProcessError, ET.ParseError, OSError): return False
 cnt, acc, so = open('cmp/counted.txt', 'w'), open('cmp/accepted.txt', 'w'), set()
-meta = open('cmp/so-meta.txt', 'w')
+meta, pip = open('cmp/so-meta.txt', 'w'), open('cmp/pairip.txt', 'w')
 for line in open('cmp/pairs.txt'):
     off, bui = line.strip().split('|')
     lab = os.path.basename(off)
@@ -636,6 +642,14 @@ for line in open('cmp/pairs.txt'):
         cnt.write(f'{lab}: no built counterpart\n'); print(f'{lab}|1|{fsha(off)}|none'); continue
     b = entries(zipfile.ZipFile(bui))
     nc, t = 0, lab[:-4]
+    pi = [k for k in a if DEX.fullmatch(k) and b'Lcom/pairip/' in a[k]]
+    if b'com.pairip' in a.get('AndroidManifest.xml', b'').replace(b'\0', b''): pi.insert(0, 'AndroidManifest.xml')
+    if pi:
+        bi, m = {j: dex_id(b[j]) for j in filter(DEX.fullmatch, b)}, []
+        for k in sorted(filter(DEX.fullmatch, a), key=lambda k: int(k[7:-4] or 1)):
+            i = dex_id(a[k]); h = [j for j in bi if bi[j] == i]
+            m.append(f'{k} = {h[0]}' if len(h) == 1 else f'{k}: no clear pair')
+        pip.write(f'{lab}: in {", ".join(pi)}; {"; ".join(m)}.\n')
     for k in sorted(set(a) | set(b)):
         if k in a and k in b and a[k] == b[k]: continue
         if k not in b and SIG.fullmatch(k):
@@ -678,6 +692,7 @@ n_so="$(grep -cE '\.so differs$' "${W}/cmp/counted.txt" || true)" n_meta="$(grep
 [[ "$n_meta" -eq 0 ]] || SO_NOTE=" ${n_meta} of the ${n_so} differing native libraries differ only in .comment (the compiler's name and version) and .note.gnu.build-id: every other ELF section is identical (checked section by section; list in cmp/so-meta.txt). They still count."
 [[ -z "$SO_NOTE" ]] || ws_info "${SO_NOTE# }"
 
+PAIRIP_NOTE=""; [[ ! -s "${W}/cmp/pairip.txt" ]] || { PAIRIP_NOTE=" Official names PairIP (com.pairip.*), built not: $(paste -sd' ' "${W}/cmp/pairip.txt") Dex pairs (official = built) by equal strings and string, type, proto, field, method, class counts. All counted."; ws_warn "${PAIRIP_NOTE# }"; }
 ws_section "RESULT"
 if [[ "$COUNTED" -eq 0 ]]; then verdict=reproducible; ws_ok "VERDICT: REPRODUCIBLE"
 else verdict=not_reproducible; ws_warn "VERDICT: NOT REPRODUCIBLE (${COUNTED} differing entries)"; fi
@@ -689,6 +704,6 @@ ws_write_yaml "$verdict" "Blitz Wallet ${VERSION} (${VCODE}) ${SRC} vs ${REV_HOW
 Build: ${how}; no release CI upstream, so the developer's paths as the official libraries record them (${SRC_DIR}, Gradle home ${DEV_HOME}/.gradle), Node 20.20.2 (ci.yml), Yarn from packageManager, Gradle on Zulu JDK 21.0.10 with JDK 17.0.20.1 as its toolchain.
 Inputs not in git: .env (react-native-dotenv; the app reads ${ENV_KEYS:-none}) left empty, as its values are not public.${BUNDLE_NOTE} MAPS_API_KEY (secrets.properties) read from the official manifest, where it is public. ${GS_NOTE}. Release signing: a throwaway key (signature only).
 Not rebuilt from source (C11): prebuilt native libraries ${PREBUILT:-none}.
-Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(cut -d' ' -f2- "${W}/cmp/counted.txt" | head -n5 | paste -sd';' -)")$([[ -s "${W}/cmp/res-diff.txt" ]] && echo ". Decoded resources: $(head -n4 "${W}/cmp/res-diff.txt" | sed 's/^[^:]*: //' | paste -sd' ' -)"). Accepted (WS #574): ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match).${SO_NOTE}" "${HASHES[@]}"
+Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(cut -d' ' -f2- "${W}/cmp/counted.txt" | head -n5 | paste -sd';' -)")$([[ -s "${W}/cmp/res-diff.txt" ]] && echo ". Decoded resources: $(head -n4 "${W}/cmp/res-diff.txt" | sed 's/^[^:]*: //' | paste -sd' ' -)"). Accepted (WS #574): ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match).${SO_NOTE}${PAIRIP_NOTE}" "${HASHES[@]}"
 [[ "$verdict" == reproducible ]] && exit 0
 exit 1
