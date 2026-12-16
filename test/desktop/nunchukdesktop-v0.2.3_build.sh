@@ -103,7 +103,7 @@ ROOTLESS=false
 # apt repeats this line millions of times while snapshot.ubuntu.com fails; dropped from the log.
 APT_NOISE="Tried to start delayed item"
 # A failed fetch or a host problem, not a failed build: an image or build log with one of these is no verdict.
-NET_ERR='No space left on device|Cannot allocate memory|[Oo]ut of memory|signal: killed|exit (code|status):? 137|Temporary failure|Could not resolve|Connection (timed out|refused|reset)|Network is unreachable|No route to host|Failed to fetch|Unable to connect|TLS handshake|i/o timeout|error pulling image|initializing source|manifest unknown|curl: \([0-9]+\)|wget: (bad address|server returned error|download timed out|can.t connect)|ConnectionError|ReadTimeout|MaxRetryError|ArchiveDownloadError|(^|[[:space:]])[45][0-9]{2}[[:space:]]+(Not Found|Forbidden|Too Many Requests|Service Unavailable|Bad Gateway|Gateway Time-?out|Internal Server Error)'
+NET_ERR='No space left on device|Cannot allocate memory|[Oo]ut of memory|signal: killed|exit (code|status):? 137|Temporary failure|Could not resolve|Connection (timed out|refused|reset)|Network is unreachable|No route to host|Failed to fetch|Unable to connect|TLS handshake|i/o timeout|error pulling image|initializing source|manifest unknown|curl: \([0-9]+\)|wget: (bad address|server returned error|download timed out|can.t connect)|invalid response status [0-9]{3}|no such host|dial tcp|failed to do request|ConnectionError|ReadTimeout|MaxRetryError|ArchiveDownloadError|(^|[[:space:]])[45][0-9]{2}[[:space:]]+(Not Found|Forbidden|Too Many Requests|Service Unavailable|Bad Gateway|Gateway Time-?out|Internal Server Error)'
 ADD_CHECKSUM_FALLBACK=false
 ADD_REWRITES=""
 SNAPSHOT_REWRITES=""
@@ -419,7 +419,8 @@ verify_official_signature() {
 # its published entry, signed or not, is no verdict (B5).
 check_digest_against_manifest() {
     local sums="$1" manifest_state="$2"
-    local want="${OFFICIAL_ARTIFACT_SHA256:-}" name="${OFFICIAL_ARTIFACT_NAME:-}"
+    # The release name, not the given file's: ABS saves --binary under a hash name.
+    local want="${OFFICIAL_ARTIFACT_SHA256:-}" name; name="$(artifact_stem).AppImage"
 
     if [[ -z "$want" || -z "$name" || ! -r "$sums" ]]; then
         SIG_DIGEST_STATUS="[WARNING] No readable manifest, or no measured digest, to compare"
