@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# kruxdiyhw-v0.1.2_build.sh - Krux (kruxdiyhw) K210 firmware reproducible build verification
-# Version:          v0.1.2
+# kruxdiyhw-v0.1.3_build.sh - Krux (kruxdiyhw) K210 firmware reproducible build verification
+# Version:          v0.1.3
 # Last modified by: Claude Opus 5.5 for Danny Garcia
-# Last modified on: 2026-12-03
+# Last modified on: 2026-12-16
 # Organization:     WalletScrutiny.com
 # App ID:           kruxdiyhw
 # Project:          https://github.com/selfcustody/krux
 # Disclaimer: provided as-is, without warranty, for reproducible-build verification only. Review before
 #   running. This is not a security audit. It never touches a hardware device.
-# Usage: kruxdiyhw-v0.1.2_build.sh --version VERSION [--type DEVICE|all] [--binary PATH] [--arch ARCH]
+# Usage: kruxdiyhw-v0.1.3_build.sh --version VERSION [--type DEVICE|all] [--binary PATH] [--arch ARCH]
 # Steps: download the official krux-vVERSION.zip (or use --binary), check it against the release's published
 #   checksum and the project's signature (key pinned below), clone the release tag with its submodules, build
 #   the tag's own Dockerfile once per device, copy out firmware.bin and kboot.kfpkg as upstream's `krux build`
@@ -19,6 +19,10 @@
 #     ktool-*           flashing tools for a computer, developer prebuilts: must equal the checksum pinned in
 #                       the tag's own `krux` script; not rebuilt from source
 #     CHANGELOG.md      text, compared with the tag's file; reported, never counted
+#     SHA256SUMS, SHA256SUMS.sig, SHA256SUMS.asc  directly under krux-vVERSION/ only (26.09.0 has them):
+#                       checked, not rebuilt. The .sig must verify with the pinned Krux key and the .asc with
+#                       the pinned key of maintainer Jean Do; every line must match its file, and every file
+#                       but these three and the firmware.bin.sig must be listed. Any failure gives no verdict
 #     anything else     counted as a difference
 #   The zip archive itself (entry order, dates, modes) is not rebuilt.
 # Dockerfile: two mechanical changes, both printed. FROM images without a registry get docker.io/library/
@@ -31,8 +35,8 @@
 # A run on given loose files counts only those files; the other file of the device is shown, not counted.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_NAME="kruxdiyhw-v0.1.2_build.sh"
-SCRIPT_VERSION="v0.1.2"
+SCRIPT_NAME="kruxdiyhw-v0.1.3_build.sh"
+SCRIPT_VERSION="v0.1.3"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -84,13 +88,18 @@ RELEASES="https://github.com/selfcustody/krux/releases/download"
 TOOLS_IMAGE="docker.io/library/gcc@sha256:112aacdc53e949b9d2ccefb9ed64930a7fda5e10e007430f244be27e0263220b"
 # Krux release signing key (selfcustody.pem at v26.11.0).
 KRUX_PUBKEY="MDYwEAYHKoZIzj0CAQYFK4EEAAoDIgADM56IMVfkWJHmHKnfTNO7iV7zLUdbjnk1WeoQo2dmaJs="
+# OpenPGP key of Krux maintainer Jean Do (jdlcdl), primary 6DC76DC81B5C35D7F432712945D7F41053AF05F3: binary
+# form of https://github.com/jdlcdl.gpg (linked from SECURITY.md at v26.09.0), sha256 8fa1dd41...ff15a8, the same
+# key keys.openpgp.org serves. It signs the SHA256SUMS inside the zip as SHA256SUMS.asc.
+JD_FPR=6DC76DC81B5C35D7F432712945D7F41053AF05F3
+JD_KEY="mDMEanQ73hYJKwYBBAHaRw8BAQdAM4F47nQUHqWSwoVkVSksmfJ1XMRQhBxSsAY2eBurrCS0O0plYW4gRG8gKGpkbGNkbCkgPGplYW4uZG9taW5pcXVlLmxlY29tdGUuZGVsaXNsZUBwcm90b24ubWU+iJMEExYKADsWIQRtx23IG1w11/QycSlF1/QQU68F8wUCanQ73gIbAwULCQgHAgIiAgYVCgkICwIEFgIDAQIeBwIXgAAKCRBF1/QQU68F8xkxAQD3F3YkU19qf6cIgGtUoHCnWHMZwr386sfvs+M+2yH6OAEAiO3jiY6WKMILqHTVIV/ShR3Fqbrsb0VPNqvqPl9YuQ+4OARqdDveEgorBgEEAZdVAQUBAQdAm0CZJiImLlrKgeiNCvjh42vtWsJ/vkYnHrQIN3BZ6VgDAQgHiHgEGBYKACAWIQRtx23IG1w11/QycSlF1/QQU68F8wUCanQ73gIbDAAKCRBF1/QQU68F84CEAQD3ZIGw9DJHJzGyI65z/bUgs4S9aeCKcDN/RBXcM4hctwD/RMI+DS/k4xRGt0+ZLVTEwBLzS6JE7JjHoUMjWYOLhwI="
 OUT_DIR=/src/firmware/Kboot/build   # where the image leaves firmware.bin and kboot.kfpkg
 # Committed libraries of the Kendryte SDK, not rebuilt (C11).
 SDK_LIBS=firmware/MaixPy/components/kendryte_sdk/libs
 
 usage() {
   cat <<'USAGE'
-kruxdiyhw-v0.1.2_build.sh - verify Krux firmware for Kendryte K210 devices
+kruxdiyhw-v0.1.3_build.sh - verify Krux firmware for Kendryte K210 devices
 
   --version   Required. Krux release, e.g. 26.11.0
   --type      Device to verify: m5stickv, amigo, dock, yahboom, cube, wonder_mv, tzt, embed_fire,
@@ -100,7 +109,7 @@ kruxdiyhw-v0.1.2_build.sh - verify Krux firmware for Kendryte K210 devices
               which is then downloaded to identify their device. Without it the zip is downloaded
   --arch      Accepted for ABS compatibility; all devices are Kendryte K210 (riscv64)
 
-Example: kruxdiyhw-v0.1.2_build.sh --version 26.11.0
+Example: kruxdiyhw-v0.1.3_build.sh --version 26.11.0
 USAGE
 }
 
@@ -229,6 +238,55 @@ for d in "${OFF}/${REL}"/maixpy_*/; do
 done
 [[ ${#ZIP_DEVICES[@]} -gt 0 ]] || ws_no_verdict "no maixpy_* device folder in the official zip"
 echo "Devices in the zip: ${ZIP_DEVICES[*]}"
+
+# ---- SHA256SUMS inside the zip -------------------------------------------------
+# check_inner_sums DIR (under the workspace): 1 if none of the three files is in DIR. Otherwise all three must be
+# there and pass, or there is no verdict: a person looks first, as for any other bad Krux signature.
+INNER_NOTE="none in the zip"
+check_inner_sums() {
+  local d="$1" n p h line out nl=0 fail="" files
+  local -A listed=()
+  [[ -e "${W}/${d}/SHA256SUMS" || -e "${W}/${d}/SHA256SUMS.sig" || -e "${W}/${d}/SHA256SUMS.asc" ]] || return 1
+  for n in SHA256SUMS SHA256SUMS.sig SHA256SUMS.asc; do
+    [[ -f "${W}/${d}/${n}" && ! -L "${W}/${d}/${n}" ]] || ws_no_verdict "the zip has ${d##*/}/SHA256SUMS* files, but no ${n}"
+  done
+  tools 'openssl dgst -sha256 -verify krux_pubkey.pem -signature "$1/SHA256SUMS.sig" "$1/SHA256SUMS" > /dev/null 2>&1' "$d" \
+    || ws_no_verdict "SHA256SUMS.sig in the zip could not be verified with the pinned Krux key over its SHA256SUMS"
+  base64 -d <<< "$JD_KEY" > "${W}/jdlcdl.gpg"
+  out="$(tools 'gpgv --homedir /tmp --keyring /w/jdlcdl.gpg --status-fd 1 "$1/SHA256SUMS.asc" "$1/SHA256SUMS" 2> /dev/null' "$d" || true)"
+  if ! grep -q '^\[GNUPG:\] GOODSIG ' <<< "$out" || ! grep -qE "^\[GNUPG:\] VALIDSIG .* ${JD_FPR}\$" <<< "$out" \
+     || grep -qE '^\[GNUPG:\] (BADSIG|ERRSIG|EXPSIG|EXPKEYSIG|REVKEYSIG)' <<< "$out"; then
+    ws_no_verdict "SHA256SUMS.asc in the zip is not a good signature by Jean Do (${JD_FPR}) over its SHA256SUMS"
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    nl=$((nl + 1))
+    if [[ ! "$line" =~ ^([0-9a-f]{64})\ [\ *](\./)?([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*)$ ]]; then
+      fail="line ${nl} is not '<sha256>  <file>'"; break
+    fi
+    h="${BASH_REMATCH[1]}" p="${BASH_REMATCH[3]}"
+    case "/${p}/" in */./*|*/../*) fail="line ${nl} names a path outside ${d##*/}/: ${p}"; break ;; esac
+    case "$p" in SHA256SUMS|SHA256SUMS.sig|SHA256SUMS.asc) fail="line ${nl} lists ${p} itself"; break ;; esac
+    [[ -z "${listed[$p]:-}" ]] || { fail="${p} is listed twice"; break; }
+    listed[$p]=1
+    [[ -f "${W}/${d}/${p}" && ! -L "${W}/${d}/${p}" ]] || { fail="line ${nl} names ${p}, which is not in the zip"; break; }
+    [[ "$(ws_sha256 "${W}/${d}/${p}")" == "$h" ]] || { fail="${p} does not match line ${nl}"; break; }
+  done < "${W}/${d}/SHA256SUMS"
+  if [[ -z "$fail" ]]; then
+    files="$(cd "${W}/${d}" && find . -mindepth 1 ! -type f ! -type d | sed 's#^\./##' | head -n1)"
+    [[ -z "$files" ]] || fail="${files} is neither a file nor a folder"
+  fi
+  if [[ -z "$fail" ]]; then
+    while IFS= read -r p; do
+      [[ "$p" =~ ^(SHA256SUMS|SHA256SUMS\.sig|SHA256SUMS\.asc|maixpy_[a-z0-9_]+/firmware\.bin\.sig)$ || -n "${listed[$p]:-}" ]] \
+        || { fail="${p} is in the zip but not in SHA256SUMS"; break; }
+    done < <(cd "${W}/${d}" && find . -type f | sed 's#^\./##' | sort)
+  fi
+  [[ -z "$fail" ]] || ws_no_verdict "SHA256SUMS in the zip: ${fail}"
+  INNER_NOTE="SHA256SUMS, SHA256SUMS.sig and SHA256SUMS.asc checked, not rebuilt: .sig good by the Krux key, .asc good by Jean Do ${JD_FPR}, all ${nl} lines match, every other file but the firmware.bin.sig is listed"
+}
+ws_section "SHA256SUMS inside the zip"
+check_inner_sums "official/${REL}" || true
+echo "$INNER_NOTE"
 
 # ---- Devices to build ---------------------------------------------------------
 DEVICES=() GIVEN=""   # GIVEN: " device/file " of each given loose file
@@ -374,7 +432,23 @@ for dev in "${DEVICES[@]}"; do
   for n in firmware.bin kboot.kfpkg; do
     ws_ctr cp "${ctr}:${OUT_DIR}/${n}" "${BUILT}/${dev}/${n}" || ws_no_verdict "no ${n} in the ${dev} image"
   done
-  LINKED[$dev]="$(ws_ctr run --rm --entrypoint sh "$img" -c 'grep -ohE "kendryte_sdk/libs/[A-Za-z0-9_]+\.a" /src/firmware/MaixPy/projects/"$1"/build/*.map | sort -u | tr "\n" " "' sh "$dev" 2>/dev/null < /dev/null || true)"
+  # Upstream's build writes no link map. Link once more with -Map; the map counts only if the ELF is identical.
+  lrc=0
+  ws_ctr run --rm --entrypoint sh "$img" -c '
+    cd "/src/firmware/MaixPy/projects/$1/build" 2> /dev/null || exit 3
+    grep -q " -o maixpy\.elf " CMakeFiles/maixpy.dir/link.txt 2> /dev/null || exit 4
+    sed "s# -o maixpy\.elf # -o /tmp/ws.elf -Wl,-Map=/tmp/ws.map #" CMakeFiles/maixpy.dir/link.txt > /tmp/ws_link.sh
+    sh /tmp/ws_link.sh > /dev/null 2>&1 || exit 5
+    cmp -s maixpy.elf /tmp/ws.elf || exit 6
+    grep -oE "[^ ()]+\.a\([^)]+\)" /tmp/ws.map | sort -u' sh "$dev" > "${W}/linkmap_${dev}.txt" 2> /dev/null < /dev/null || lrc=$?
+  case "$lrc" in
+    0) LINKED[$dev]="$(grep -oE 'kendryte_sdk/libs/[A-Za-z0-9_]+\.a' "${W}/linkmap_${dev}.txt" | sort | uniq -c | awk '{printf "%s (%s objects) ", substr($2, 19), $1}')"
+       LINKED[$dev]="${LINKED[$dev]:-none}; all archive members: linkmap_${dev}.txt" ;;
+    3|4) LINKED[$dev]="(no link map: no build folder or link command in the image, exit ${lrc})" ;;
+    5) LINKED[$dev]="(no link map: the relink failed)" ;;
+    6) LINKED[$dev]="(no link map: the relink made a different maixpy.elf)" ;;
+    *) LINKED[$dev]="(no link map: exit ${lrc})" ;;
+  esac
   ws_ctr rm -f "$ctr" > /dev/null || true
   ws_ctr rmi -f "$img" > /dev/null || true   # frees the space before the next device
   o="${OFF}/${REL}/${dev}" b="${BUILT}/${dev}"
@@ -420,6 +494,8 @@ while IFS= read -r f; do
       got="$(ws_sha256 "${OFF}/${REL}/${f}")"
       if [[ -n "$want" && "$want" == "$got" ]]; then KTOOL_OK=$((KTOOL_OK + 1)); echo "$f $got = checksum pinned in the tag's krux script"
       else EXTRA=$((EXTRA + 1)); echo "$f is $got, the tag's krux script pins ${want:-nothing}" >> "$DIFF_FILE"; fi ;;
+    SHA256SUMS|SHA256SUMS.sig|SHA256SUMS.asc)
+      [[ "$INNER_NOTE" == SHA256SUMS,* ]] || { EXTRA=$((EXTRA + 1)); echo "$f: not checked" >> "$DIFF_FILE"; } ;;
     CHANGELOG.md)
       if cmp -s "${OFF}/${REL}/${f}" "${SRC}/${f}"; then DOC_NOTE="identical to the tag's"
       elif head -c "$(wc -c < "${OFF}/${REL}/${f}")" "${SRC}/${f}" | cmp -s - "${OFF}/${REL}/${f}"; then DOC_NOTE="the first part of the tag's file"
@@ -430,7 +506,7 @@ done < <(cd "${OFF}/${REL}" && find . -type f | sed 's#^\./##' | sort)
 while IFS= read -r f; do
   EXTRA=$((EXTRA + 1)); echo "${f}: outside ${REL}/" >> "$DIFF_FILE"
 done < <(cd "$OFF" && find . -mindepth 1 -maxdepth 1 ! -name "$REL")
-echo "firmware.bin.sig: ${SIG_GOOD} good. CHANGELOG.md: ${DOC_NOTE:-none}. Unaccounted: ${EXTRA}"
+echo "firmware.bin.sig: ${SIG_GOOD} good. CHANGELOG.md: ${DOC_NOTE:-none}. SHA256SUMS*: ${INNER_NOTE}. Unaccounted: ${EXTRA}"
 # Files of the zip outside the chosen devices say nothing about a single-device run.
 [[ "$WHOLE_ZIP" == 1 ]] || EXTRA=0
 
@@ -461,6 +537,7 @@ fi
 NOTES="Krux ${VERSION} built from ${COMMIT} (tag ${TAG}, ${TAG_TYPE}) with the tag's own Dockerfile. Compared: ${COMPARED}, ${SCOPE}.
 Rebuilt files matching: ${MATCHED}; differing: ${DIFFERENT}; other unaccounted files in the zip: ${EXTRA}.
 Official ${REL}.zip ${ZIP_SHA}: ${CHECKSUM_STATUS}; ${SIG_STATUS}.
+SHA256SUMS* inside the zip: ${INNER_NOTE}.
 Not rebuilt: ktool-* computer flashing tools (checksum pinned in the tag: ${KTOOL_OK} match), the committed Kendryte SDK libraries (lib_sipeed_kpu.a) and Kboot config.bin, the zip archive itself."
 if [[ ${#FTBFS[@]} -gt 0 ]]; then
   for d in "${FTBFS[@]}"; do NOTES+=$'\n'"${d}: ${DEV_FTBFS[$d]}"; done
@@ -480,8 +557,14 @@ ws_section "Committed or prebuilt files, not rebuilt (C11)"
 for f in "${SDK_LIBS}/lib_sipeed_kpu.a" "${SDK_LIBS}/lib_sipeed_kpu_v4.a" "${SDK_LIBS}/libnncase.a" "${SDK_LIBS}/lib_mic.a" firmware/Kboot/build/config.bin; do
   [[ ! -f "${SRC}/$f" ]] || echo "$(ws_sha256 "${SRC}/$f")  $f"
 done
-echo "config.bin goes into every kboot.kfpkg. SDK libraries named in each device's link map:"
-for d in "${DEVICES[@]}"; do echo "  ${d}: ${LINKED[$d]:-(no link map read)}"; done
+if [[ -d "${SRC}/firmware/MaixPy/components/micropython/lib_sipeed_kpu" ]]; then
+  echo "lib_sipeed_kpu.a: the tag has its source folder, but this script does not rebuild it."
+else
+  echo "lib_sipeed_kpu.a: no source at the tag (MaixPy's source option needs micropython/lib_sipeed_kpu/), so not rebuilt."
+fi
+echo "config.bin: 4 KB of Kboot boot configuration (Kboot.md), data, not code; it goes into every kboot.kfpkg."
+echo "SDK libraries the linker took objects from, per device:"
+for d in "${DEVICES[@]}"; do echo "  ${d}: ${LINKED[$d]:-(build failed)}"; done
 
 echo
 ws_results_block "$APP_ID" "N/A" "$VERSION" "N/A" "$VERDICT" "$APP_HASH" "$COMMIT" "$DIFF_TEXT"
@@ -489,6 +572,7 @@ echo
 echo "----- Signatures -----"
 echo "Tag:          ${TAG}, ${TAG_TYPE}; tag object ${TAG_SIG}; commit ${COMMIT_SIG}; neither checked against a key"
 echo "Release:      ${SIG_STATUS}"
+echo "Zip list:     ${INNER_NOTE}"
 echo "Device files: ${SIG_GOOD} of ${#ZIP_DEVICES[@]} devices in the zip have a good firmware.bin.sig (pinned Krux key)"
 echo "----- Hashes -----"
 echo "appHash is the sha256 of ${APP_HASH_OF}, as published: use this one. The hashes per device above are the"
