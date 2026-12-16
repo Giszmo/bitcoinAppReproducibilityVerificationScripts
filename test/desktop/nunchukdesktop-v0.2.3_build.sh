@@ -102,8 +102,8 @@ TOOLS_USER=()
 ROOTLESS=false
 # apt repeats this line millions of times while snapshot.ubuntu.com fails; dropped from the log.
 APT_NOISE="Tried to start delayed item"
-# A failed fetch or a host problem, not a failed build: an image or build log with one of these is no verdict.
-NET_ERR='No space left on device|Cannot allocate memory|[Oo]ut of memory|signal: killed|exit (code|status):? 137|Temporary failure|Could not resolve|Connection (timed out|refused|reset)|Network is unreachable|No route to host|Failed to fetch|Unable to connect|TLS handshake|i/o timeout|error pulling image|initializing source|manifest unknown|curl: \([0-9]+\)|wget: (bad address|server returned error|download timed out|can.t connect)|invalid response status [0-9]{3}|no such host|dial tcp|failed to do request|ConnectionError|ReadTimeout|MaxRetryError|ArchiveDownloadError|(^|[[:space:]])[45][0-9]{2}[[:space:]]+(Not Found|Forbidden|Too Many Requests|Service Unavailable|Bad Gateway|Gateway Time-?out|Internal Server Error)'
+# A host problem, not a failed build: a build_linux.sh log with one of these is no verdict.
+NET_ERR='No space left on device|Cannot allocate memory|[Oo]ut of memory|signal: killed|Killed signal terminated|terminated with signal 9|compiler error: Killed|virtual memory exhausted|exit (code|status):? 137|Temporary failure|Could not resolve|Connection (timed out|refused|reset)|Network is unreachable|No route to host|Failed to fetch|Unable to connect|TLS handshake|i/o timeout|error pulling image|initializing source|manifest unknown|curl: \([0-9]+\)|wget: (bad address|server returned error|download timed out|can.t connect)|invalid response status [0-9]{3}|no such host|dial tcp|failed to do request|ConnectionError|ReadTimeout|MaxRetryError|ArchiveDownloadError|(^|[[:space:]])[45][0-9]{2}[[:space:]]+(Not Found|Forbidden|Too Many Requests|Service Unavailable|Bad Gateway|Gateway Time-?out|Internal Server Error)'
 ADD_CHECKSUM_FALLBACK=false
 ADD_REWRITES=""
 SNAPSHOT_REWRITES=""
@@ -130,6 +130,7 @@ RESOLVED_COMMIT="unknown"
 SIG_TAG_STATUS="[WARNING] Tag signature not checked by this script"
 SIG_WARNINGS=""
 PROVENANCE_FATAL=""
+SIG_NOTE=""
 
 # The released AppImage is both the distributed file and the compared payload.
 OFFICIAL_ARTIFACT_NAME=""
@@ -137,9 +138,9 @@ OFFICIAL_ARTIFACT_SHA256=""
 BUILT_ARTIFACT_SHA256=""
 
 # The source itself failed to build: ftbfs. Everything else is ws_no_verdict (no YAML).
-die_build() { ws_error "$1"; ws_write_yaml ftbfs "$1 $(comparison_context_note)"; exit "$WS_EXIT_FAIL"; }
+die_build() { ws_error "$1"; ws_write_yaml ftbfs "$1. $(comparison_context_note)"; exit "$WS_EXIT_FAIL"; }
 
-# A failed build step: no verdict if its log shows a failed fetch, else ftbfs.
+# build_linux.sh failed: no verdict if its log shows a host problem, else ftbfs.
 build_failed() {
     local log="$1" what="$2" hits
     hits="$(grep -cE "$NET_ERR" "$log" 2>/dev/null || true)"
@@ -177,7 +178,7 @@ gh_wget() {
 }
 
 comparison_context_note() {
-    printf '%s' "Built with upstream reproducible-builds/Dockerfile.linux (sha256 ${UPSTREAM_DOCKERFILE_SHA256:-N/A}, ${ADD_REWRITES:+ADD->COPY rewrite below, otherwise }${SNAPSHOT_REWRITES:+security pool URLs moved to the snapshot below, otherwise }unmodified) and build_linux.sh at tag ${APP_VERSION}, commit ${RESOLVED_COMMIT}. Upstream pins: base ${PIN_BASE_IMAGE:-N/A}, apt snapshot ${PIN_UBUNTU_SNAPSHOT:-N/A}, prebuilt HWI ${PIN_HWI_VERSION:-N/A} (source commit ${PIN_HWI_COMMIT:-N/A}, archive sha256 ${PIN_HWI_SHA256:-N/A})${BUNDLED_HWI_SHA256:+, bundled hwi sha256 ${BUNDLED_HWI_SHA256}}.${ADD_REWRITES:+ Builder lacks ADD --checksum, so these ADDs became COPY of the same checksum-verified bytes: ${ADD_REWRITES}.}${SNAPSHOT_REWRITES:+ Upstream fetches these from the live security.ubuntu.com pool, which drops superseded versions; fetched from the same pool path in its apt snapshot instead: ${SNAPSHOT_REWRITES}.} ${HWI_NOTE}"
+    printf '%s' "Built with upstream reproducible-builds/Dockerfile.linux (sha256 ${UPSTREAM_DOCKERFILE_SHA256:-N/A}, ${ADD_REWRITES:+ADD->COPY rewrite below, otherwise }${SNAPSHOT_REWRITES:+security pool URLs moved to the snapshot below, otherwise }unmodified) and build_linux.sh at tag ${APP_VERSION}, commit ${RESOLVED_COMMIT}. Upstream pins: base ${PIN_BASE_IMAGE:-N/A}, apt snapshot ${PIN_UBUNTU_SNAPSHOT:-N/A}, prebuilt HWI ${PIN_HWI_VERSION:-N/A} (source commit ${PIN_HWI_COMMIT:-N/A}, archive sha256 ${PIN_HWI_SHA256:-N/A})${BUNDLED_HWI_SHA256:+, bundled hwi sha256 ${BUNDLED_HWI_SHA256}}.${ADD_REWRITES:+ Builder lacks ADD --checksum, so these ADDs became COPY of the same checksum-verified bytes: ${ADD_REWRITES}.}${SNAPSHOT_REWRITES:+ Upstream fetches these from the live security.ubuntu.com pool, which drops superseded versions; fetched from the same pool path in its apt snapshot instead: ${SNAPSHOT_REWRITES}.} ${HWI_NOTE}${SIG_NOTE}"
 }
 
 # Engine from ws-rb-core; the image builder must support TARGETARCH and ADD --checksum.
@@ -302,6 +303,7 @@ add_sig_warning() {
 # A provenance check that could not be performed. Never fatal.
 sig_skip() {
     SIG_MANIFEST_STATUS="[WARNING] $1"
+    SIG_NOTE=" Warning: the official file was not checked against upstream's signed SHA256SUMS ($1)."
     add_sig_warning "$2"
     ws_warn "$1 (verdict unaffected)"
 }
@@ -316,13 +318,13 @@ verify_official_signature() {
     ws_info "Verifying release manifest signature (gpg in a container)..."
 
     if ! gh_wget "$sums" "$sums_url"; then
-        sig_skip "SHA256SUMS not published for ${APP_VERSION}" \
-                 "No SHA256SUMS asset was retrievable for ${APP_VERSION}."
+        sig_skip "SHA256SUMS could not be fetched for ${APP_VERSION} (download failed, or not published)" \
+                 "No SHA256SUMS could be fetched for ${APP_VERSION}: the official file was not checked against upstream's signed checksum."
         return 0
     fi
     if ! gh_wget "$asc" "${sums_url}.asc"; then
-        sig_skip "SHA256SUMS.asc not published for ${APP_VERSION}" \
-                 "SHA256SUMS was published but SHA256SUMS.asc was not; the manifest is unsigned as far as this run established."
+        sig_skip "SHA256SUMS.asc could not be fetched for ${APP_VERSION} (download failed, or not published)" \
+                 "SHA256SUMS was fetched but SHA256SUMS.asc was not; its signature was not checked."
         check_digest_against_manifest "$sums" "unsigned"
         return 0
     fi
@@ -690,21 +692,26 @@ run_build() {
         ws_warn "Image build attempt ${attempt}/3 failed (snapshot.ubuntu.com and the Qt mirrors fail transiently)"
         [[ "$attempt" -eq 3 ]] || sleep 60
     done
-    [[ "$image_built" == true ]] || build_failed "$build_log" "Container image build failed after 3 attempts"
+    # The image is upstream's toolchain and downloads, not the app's source: its failure is never a verdict.
+    [[ "$image_built" == true ]] || ws_no_verdict "Container image build failed after 3 attempts (log: ${build_log}); the app's source was not built yet"
 
     rm -rf "${src}/ws-add-checksum"
     # Ownership set after the image build, which reads the context as the host user.
     ws_info "Setting build ownership so /project matches upstream's rootful-Docker semantics..."
+    # Opened first: under rootless podman the caller cannot create files in the workspace until hand_back.
+    local run_log="${WORK_DIR}/build-linux.log" l
+    exec 8> "$run_log"
     set_build_owner "${WORK_DIR}"
 
     ws_info "Running upstream build_linux.sh inside the container..."
-    local run_log="${WORK_DIR}/build-linux.log"
     set +e; trap - ERR
     ws_ctr run --platform linux/amd64 --rm \
         -e TAG="${APP_VERSION}" -v "${src}:/project" -w /project \
-        "$IMAGE_NAME" bash ./reproducible-builds/build_linux.sh < /dev/null 2>&1 | tee "$run_log"
+        "$IMAGE_NAME" bash ./reproducible-builds/build_linux.sh < /dev/null 2>&1 \
+        | while IFS= read -r l; do printf '%s\n' "$l"; printf '%s\n' "$l" >&8; done
     rc="${PIPESTATUS[0]}"
     set -e; trap ws_on_err ERR
+    exec 8>&-
     hand_back
     [[ "$rc" -ne 137 && "$rc" -ne 143 ]] || ws_no_verdict "The build container was killed (exit ${rc}): host problem, not a build result"
     [[ "$rc" -eq 0 ]] || build_failed "$run_log" "Containerized upstream build failed (exit ${rc})"
