@@ -289,15 +289,16 @@ logged() {
   wait "$TAIL_PID" 2>/dev/null || true
   BG_PID="" TAIL_PID=""
 }
-# image NAME CONTEXT LOG: build CONTEXT/Dockerfile with only its FROM lines fully qualified (the copy,
-# never the checkout, is changed). Exit code in RC.
+# image NAME CONTEXT LOG [BUILD-ARGS...]: build CONTEXT/Dockerfile with only its FROM lines fully
+# qualified (the copy, never the checkout, is changed). Exit code in RC.
 image() {
-  local df="$W/Dockerfile.$1"
-  sed -E 's#^FROM ([a-z0-9._-]+)([:@])#FROM docker.io/library/\1\2#' "$2/Dockerfile" > "$df"
-  echo "Dockerfile changes:"; diff "$2/Dockerfile" "$df" || true
-  ws_track_image "localhost/ws-electrum-$1-${RUN_TAG}"
-  logged "$3" build --pull --no-cache --force-rm "${LAYERS[@]}" --platform linux/amd64 \
-    -t "localhost/ws-electrum-$1-${RUN_TAG}" -f "$df" "$2"
+  local n="$1" c="$2" l="$3" df="$W/Dockerfile.$1"
+  shift 3
+  sed -E 's#^FROM ([a-z0-9._-]+)([:@])#FROM docker.io/library/\1\2#' "$c/Dockerfile" > "$df"
+  echo "Dockerfile changes:"; diff "$c/Dockerfile" "$df" || true
+  ws_track_image "localhost/ws-electrum-$n-${RUN_TAG}"
+  logged "$l" build --pull --no-cache --force-rm "${LAYERS[@]}" --platform linux/amd64 "$@" \
+    -t "localhost/ws-electrum-$n-${RUN_TAG}" -f "$df" "$c"
 }
 # own_1000 DIR: the build runs as the image's user 1000, as upstream's fresh-clone build does.
 own_1000() {
@@ -339,13 +340,20 @@ if [[ "$TYPE" == appimage ]]; then
   echo "type2-runtime ${RT_COMMIT}, patched with ${RT_PATCH}"
   # The image is built from the repo root, as create-build-container.sh does.
   cp "$W/rt/scripts/docker/Dockerfile" "$W/rt/Dockerfile"
-  image rt "$W/rt" "$W/runtime-image.log"
+  # libfuse's install step creates /dev/fuse if it is missing, which a rootless build may not do:
+  # podman gets the host's device, so the step finds it. Nothing in the runtime depends on it.
+  FUSE=(); [[ "$WS_ENGINE" != podman || ! -e /dev/fuse ]] || FUSE=(--device /dev/fuse)
+  image rt "$W/rt" "$W/runtime-image.log" "${FUSE[@]}"
   if [[ "$RC" != 0 ]]; then
     FTBFS_KIND="$(failure_kind "$W/runtime-image.log")"
-    [[ "$FTBFS_KIND" == unknown ]] && grep -q 'unable to select packages' "$W/runtime-image.log" \
+    # ftbfs only when Alpine's own index, fetched without any warning, offers a newer version
+    # than a pin ("breaks: world[pkg=version]"). A mirror that did not answer properly shows
+    # "(no such package)" or a WARNING instead: no verdict.
+    GONE="$(grep -o 'breaks: world\[[^]]*\]' "$W/runtime-image.log" | sed 's/.*\[//; s/\]//' | sort -u | tr '\n' ' ' || true)"
+    [[ "$FTBFS_KIND" == unknown && -n "$GONE" ]] && ! grep -q '^WARNING: \|(no such package)' "$W/runtime-image.log" \
       || ws_no_verdict "the type2-runtime image failed (${FTBFS_KIND}). See $W/runtime-image.log"
     # Alpine has no snapshot service: a pinned package that is gone stays gone.
-    FTBFS_KIND="source: the type2-runtime's pinned Alpine packages no longer exist ($(grep -m1 -A1 'unable to select packages' "$W/runtime-image.log" | tail -1 | tr -s ' '))"
+    FTBFS_KIND="source: the type2-runtime's pinned Alpine packages no longer exist (${GONE% })"
     ws_error "$FTBFS_KIND"
     VERDICT=ftbfs
   else
