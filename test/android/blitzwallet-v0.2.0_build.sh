@@ -692,7 +692,7 @@ n_so="$(grep -cE '\.so differs$' "${W}/cmp/counted.txt" || true)" n_meta="$(grep
 [[ "$n_meta" -eq 0 ]] || SO_NOTE=" ${n_meta} of the ${n_so} differing native libraries differ only in .comment (the compiler's name and version) and .note.gnu.build-id: every other ELF section is identical (checked section by section; list in cmp/so-meta.txt). They still count."
 [[ -z "$SO_NOTE" ]] || ws_info "${SO_NOTE# }"
 
-PAIRIP_NOTE=""; [[ ! -s "${W}/cmp/pairip.txt" ]] || { PAIRIP_NOTE=" Official names PairIP (com.pairip.*), built not: $(paste -sd' ' "${W}/cmp/pairip.txt") Dex pairs (official = built) by equal strings and string, type, proto, field, method, class counts. All counted."; ws_warn "${PAIRIP_NOTE# }"; }
+PAIRIP_NOTE=""; [[ ! -s "${W}/cmp/pairip.txt" ]] || { PAIRIP_NOTE=" Official names PairIP (com.pairip.*): $(paste -sd' ' "${W}/cmp/pairip.txt") Dex pairs (official = built) by equal strings and string, type, proto, field, method, class counts. All counted."; ws_warn "${PAIRIP_NOTE# }"; }
 ws_section "RESULT"
 if [[ "$COUNTED" -eq 0 ]]; then verdict=reproducible; ws_ok "VERDICT: REPRODUCIBLE"
 else verdict=not_reproducible; ws_warn "VERDICT: NOT REPRODUCIBLE (${COUNTED} differing entries)"; fi
