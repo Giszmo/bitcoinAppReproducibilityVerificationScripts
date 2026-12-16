@@ -118,6 +118,7 @@ PIN_UBUNTU_SNAPSHOT=""
 PIN_HWI_VERSION=""
 PIN_HWI_COMMIT=""
 PIN_HWI_SHA256=""
+PIN_HWI_SOURCE=""
 BUNDLED_HWI_SHA256=""
 
 # Pinned release-key fingerprint: a good signature from any other key is not a pass.
@@ -544,6 +545,13 @@ read_upstream_pins() {
         PIN_HWI_COMMIT="$(sed -nE 's/^HWI_COMMIT=([0-9a-f]{40}).*/\1/p' "$lock" | head -1)"
         PIN_HWI_SHA256="$(sed -nE 's/^HWI_LINUX_X86_64_SHA256=([0-9a-f]{64}).*/\1/p' "$lock" | head -1)"
     fi
+    # Who publishes the prebuilt hwi: the release repository upstream downloads it from.
+    PIN_HWI_SOURCE="$(grep -ohE 'github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases' "${rb}/download_hwi.sh" 2>/dev/null | head -1 | sed 's|/releases$||' || true)"
+    if [[ -n "$PIN_HWI_SOURCE" ]]; then
+        HWI_NOTE="The bundled hwi is a prebuilt download from ${PIN_HWI_SOURCE} release ${PIN_HWI_VERSION:-?}"
+        [[ "${PIN_HWI_SOURCE,,}" == "github.com/bitcoin-core/hwi" ]] || HWI_NOTE+=", not from bitcoin-core/HWI"
+        HWI_NOTE+=" (pinned by sha256 in hwi.lock.env), not rebuilt from source and not verified separately here."
+    fi
     [[ "$PIN_BASE_IMAGE" == *@sha256:* ]] \
         || ws_warn "Upstream base image is not digest-pinned: ${PIN_BASE_IMAGE:-not found}"
     [[ "$PIN_UBUNTU_SNAPSHOT" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] \
@@ -552,7 +560,7 @@ read_upstream_pins() {
         || ws_warn "Upstream HWI pin (hwi.lock.env) not found"
     ws_info "Upstream pins: base ${PIN_BASE_IMAGE:-?}"
     ws_info "               apt snapshot ${PIN_UBUNTU_SNAPSHOT:-?}"
-    ws_info "               HWI ${PIN_HWI_VERSION:-?} prebuilt, archive sha256 ${PIN_HWI_SHA256:-?} (source commit ${PIN_HWI_COMMIT:-?})"
+    ws_info "               HWI ${PIN_HWI_VERSION:-?} prebuilt from ${PIN_HWI_SOURCE:-?}, archive sha256 ${PIN_HWI_SHA256:-?} (source commit ${PIN_HWI_COMMIT:-?})"
 }
 
 # Probe one Dockerfile on this builder; true if it builds.
@@ -807,7 +815,7 @@ emit_verification_summary() {
     [[ -z "$ADD_REWRITES" ]] || d+=$'\n'"ADD->COPY:      ${ADD_REWRITES}"
     [[ -z "$SNAPSHOT_REWRITES" ]] || d+=$'\n'"Pool->snapshot: ${SNAPSHOT_REWRITES}"
     d+=$'\n'"base image:     ${PIN_BASE_IMAGE:-N/A}"$'\n'"apt snapshot:   ${PIN_UBUNTU_SNAPSHOT:-N/A}"
-    d+=$'\n'"HWI:            ${PIN_HWI_VERSION:-N/A} prebuilt, not rebuilt; archive sha256 ${PIN_HWI_SHA256:-N/A}, bundled hwi sha256 ${BUNDLED_HWI_SHA256:-N/A}"
+    d+=$'\n'"HWI:            ${PIN_HWI_VERSION:-N/A} prebuilt from ${PIN_HWI_SOURCE:-N/A}, not rebuilt; archive sha256 ${PIN_HWI_SHA256:-N/A}, bundled hwi sha256 ${BUNDLED_HWI_SHA256:-N/A}"
     d+=$'\n\n'"Revision, tag (and its signature):"$'\n'"tag:            ${APP_VERSION}"$'\n'"commit:         ${RESOLVED_COMMIT}"
     d+=$'\n\n'"Signature Summary:"$'\n'"Tag type: ${SIG_TAG_TYPE}"$'\n'"${SIG_MANIFEST_STATUS}"$'\n'"${SIG_DIGEST_STATUS}"
     d+=$'\n'"${SIG_TAG_STATUS}"$'\n'"[WARNING] Commit signature not checked by this script"
