@@ -2,10 +2,10 @@
 # ==============================================================================
 # trezorsafe5_build.sh - Trezor Safe 5 (T3T1) Firmware Reproducible Build Verification
 # ==============================================================================
-# Version:           v0.2.1
+# Version:           v0.2.2
 # Organization:      WalletScrutiny.com
 # Last modified by:  Claude Code for Danny
-# Last modified on:  2026-11-18
+# Last modified on:  2026-12-17
 # Project:           https://github.com/trezor/trezor-firmware
 # Usage:             trezorsafe5_build.sh --version VERSION [--type TYPE] [--binary PATH]
 #                    [--arch ARCH]
@@ -37,7 +37,11 @@
 #   (or uses --binary)
 # - Prepares Trezor's build environment with build-docker.sh --init-only (downloads only; a
 #   failure here writes no verdict), then builds with build-docker.sh --no-init
-#   (--targets firmware, one edition, selected models; a failure here is ftbfs)
+#   (--targets firmware, one edition, selected models). In that step a failure during its
+#   environment refresh, or after every firmware.bin was written, is no verdict; a failure
+#   in the build itself is ftbfs
+# - Gives the workspace the caller's own group without setgid, so a setgid caller folder
+#   cannot break build-docker.sh's chown under rootless podman
 # - Zeroes the official file's 65-byte firmware-header signature at offset 1024 + 959 = 1983
 #   (Safe 5 vendor header is 1024 bytes; python/src/trezorlib/firmware/core.py), refusing to
 #   guess if the TRZV / 1024-byte / TRZF / hw_model header shape does not match
@@ -51,7 +55,8 @@
 #   the committed file must equal the model's hash (models.py) of our built code. The revision is
 #   reproducible only if both the firmware and its bootloader match (as in the Trezor One script).
 # - Prints one results block per revision (appHash = that revision's official file as
-#   downloaded) and writes COMPARISON_RESULTS.yaml next to this script
+#   downloaded) and writes COMPARISON_RESULTS.yaml next to this script, with the official
+#   file's SHA-256 under hashes: for every verdict, ftbfs included
 # - Exit codes: 0 reproducible; 1 not reproducible, ftbfs or a failure with no verdict;
 #   2 invalid parameters; 130 stopped. A YAML is written only for a real verdict.
 # - Shared steps (engine pick, workspace, traps, YAML, results block, cleanup) come from the
@@ -64,12 +69,11 @@
 set -eE
 
 # ---- Globals (paths captured before any cd) ---------------------------------
-SCRIPT_VERSION="v0.2.1"
+SCRIPT_VERSION="v0.2.2"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256=""
 workDir=""
 CONTAINER_NAME=""
-SNAPSHOT_NAME=""
 repo="https://github.com/trezor/trezor-firmware.git"
 firmwareType="standard"
 version=""
@@ -99,6 +103,16 @@ rev_label() {
   esac
 }
 
+# build-docker.sh names its snapshot image and container CONTAINER_NAME-<tag>-<Alpine arch>
+# (tag: dots kept, other characters "_"; arch x86_64 or aarch64 from uname -m). Track both
+# arches, since a missing name costs nothing at cleanup, then the environment image itself.
+track_build_env() {
+  local cn="$1" tag="${2//[^a-zA-Z0-9.]/_}" a
+  for a in x86_64 aarch64; do
+    ws_track_container "${cn}-${tag}-${a}"; ws_track_image "${cn}-${tag}-${a}"
+  done
+  ws_track_image "$cn"
+}
 
 usage() {
   echo 'NAME
@@ -198,7 +212,7 @@ ws_lib_load
 RUN_ID="$WS_RUN_ID"
 no_verdict()    { ws_no_verdict "$1"; }
 sha256_of()     { ws_sha256 "$1"; }
-write_results() { ws_write_yaml "$1" "$2"; }
+write_results() { ws_write_yaml "$@"; }   # VERDICT NOTES [SHA256 ...]
 
 ws_refuse_root
 ws_install_traps
@@ -336,6 +350,12 @@ fi
 # users, e.g. ABS) cannot touch each other's files.
 ws_workspace "$APP_ID" "$version" "${firmwareType}_${revTag}"
 workDir="$WS_WORKDIR"
+# A setgid caller folder (ABS: a shared group) passes its group to everything below. Rootless
+# podman has no mapping for that group, so build-docker.sh's final `chown -R` inside the
+# container fails with "Operation not permitted" after a good build (Safe 5 2.13.2 on ABS).
+# Give the workspace our own group and drop setgid before anything is created in it.
+chgrp "$(id -g)" "$workDir" && chmod g-s "$workDir" \
+  || no_verdict "could not give the workspace this user's own group (setgid caller folder)"
 
 echo
 echo "Verifying ${PRODUCT} firmware v$version ($firmwareType)"
@@ -395,20 +415,18 @@ build_firmware() {
   # upstream's own default production build.
 
   # Per-run image/container name (revision, edition, version, run id). build-docker.sh names
-  # its snapshot image and container CONTAINER_NAME__<tag>, so the run id keeps parallel runs
-  # apart and lets cleanup remove exactly this run's images.
-  local modelsCsv m buildArgs
+  # its snapshot image and container CONTAINER_NAME-<tag>-<alpine arch>, so the run id keeps
+  # parallel runs apart and lets cleanup remove exactly this run's images.
+  local modelsCsv m buildArgs step2Log rc built
   local edition="standard"
   skipFlag="--skip-bitcoinonly"
   if [[ "$firmwareType" == "bitcoin-only" ]]; then edition="bitcoinonly"; skipFlag="--skip-normal"; fi
   export CONTAINER_NAME="trezor-firmware-env-${revTag}-${edition}-${normalizedVersion}-${RUN_ID}.nix"
   local tagRef="core/v${normalizedVersion}"
-  SNAPSHOT_NAME="${CONTAINER_NAME}__${tagRef//[^a-zA-Z0-9]/_}"   # same rule as build-docker.sh
   modelsCsv=$(IFS=,; echo "${MODELS[*]}")
   # Removed at exit by the library: snapshot container, then (after the ownership hand-back,
   # which uses the environment image) the snapshot and environment images.
-  ws_track_container "$SNAPSHOT_NAME"
-  ws_track_image "$SNAPSHOT_NAME"; ws_track_image "$CONTAINER_NAME"
+  track_build_env "$CONTAINER_NAME" "$tagRef"
   WS_CHOWN_IMAGE="$CONTAINER_NAME"
 
   # Only the firmware target, as upstream CI does (.github/workflows/common.yml:
@@ -426,18 +444,39 @@ build_firmware() {
     no_verdict "build-docker.sh --init-only failed (environment or dependency download)"
   fi
 
-  # Step 2, the build itself (upstream --no-init) in the snapshot from step 1.
+  # Step 2, the build itself (upstream --no-init) in the snapshot from step 1. Before the
+  # build, build-docker.sh refreshes the snapshot (git fetch, submodules, uv sync, cargo fetch),
+  # which uses the network; the build starts at its ">>> DOCKER RUN core" line. So a failure
+  # before that line is no verdict, a failure after it is ftbfs, and a failure after every
+  # firmware.bin was already written (the final chown) is no verdict too.
   echo "Building ${firmwareType} firmware for ${modelsCsv}..."
-  if ! ./build-docker.sh "${buildArgs[@]}" --no-init "$tagRef"; then
-    echo -e "${RED}Build failed!${NC}"
-    write_results "ftbfs" "${PRODUCT} v${version} (${firmwareType}, ${modelsCsv}): build-docker.sh build failed after the environment and sources were prepared."
+  step2Log="$workDir/build-step2.log"
+  local st
+  ./build-docker.sh "${buildArgs[@]}" --no-init "$tagRef" 2>&1 | tee "$step2Log"
+  st=("${PIPESTATUS[@]}"); rc="${st[0]}"
+  [[ "${st[1]}" == 0 ]] || no_verdict "could not write the build log ${step2Log} (tee exit ${st[1]})"
+  if [[ "$rc" != 0 ]]; then
+    echo -e "${RED}Build failed (exit ${rc})!${NC}"
+    if ! grep -q '^>>> DOCKER RUN core' "$step2Log"; then
+      no_verdict "build-docker.sh --no-init failed while refreshing the environment (network or dependency download), before the build started"
+    fi
+    # A full disk or a killed compiler says nothing about the source.
+    if grep -qE 'No space left on device|Cannot allocate memory|signal: 9, SIGKILL' "$step2Log"; then
+      no_verdict "the build ran out of disk or memory: $(grep -m1 -E 'No space left on device|Cannot allocate memory|signal: 9, SIGKILL' "$step2Log" | cut -c1-160)"
+    fi
+    built=1
+    for m in "${MODELS[@]}"; do [[ -s "build/core-${m}${editionSuffix}/firmware/firmware.bin" ]] || built=0; done
+    if [[ "$built" == 1 ]]; then
+      no_verdict "build-docker.sh failed after it had written every firmware.bin (a post-build step such as its chown), so this is no build failure"
+    fi
+    write_results "ftbfs" "${PRODUCT} v${version} (${firmwareType}, ${modelsCsv}): build-docker.sh build failed after the environment and sources were prepared." "${OFFICIAL_HASH[@]}"
     exit "$EXIT_FAIL"
   fi
 
   for m in "${MODELS[@]}"; do
     if [[ ! -f "build/core-${m}${editionSuffix}/firmware/firmware.bin" ]]; then
       echo -e "${RED}Built firmware not found: build/core-${m}${editionSuffix}/firmware/firmware.bin${NC}"
-      write_results "ftbfs" "${PRODUCT} v${version} (${m}): build completed but firmware.bin not found."
+      write_results "ftbfs" "${PRODUCT} v${version} (${m}): build completed but firmware.bin not found." "${OFFICIAL_HASH[@]}"
       exit "$EXIT_FAIL"
     fi
   done
@@ -549,7 +588,7 @@ check_bootloader() {
 
 build_bootloaders() {
   cd "$workDir"
-  local m committed magic hdr v tag dir cn sn
+  local m committed magic hdr v tag dir cn
   local -A cloned=()
   for m in "${MODELS[@]}"; do
     committed="trezor-firmware/core/embed/models/${m}/bootloaders/bootloader_${m}.bin"
@@ -570,8 +609,8 @@ build_bootloaders() {
     if [[ -z "${cloned[$v]:-}" ]]; then
       echo "Building bootloader ${v} from ${tag} (${BL_COMMIT[$m]})..."
       git clone -q --depth 1 --branch "$tag" "$repo" "$dir" || no_verdict "failed to clone ${tag}"
-      cn="trezor-bl-env-${v//./_}-${RUN_ID}.nix"; sn="${cn}__${tag//[^a-zA-Z0-9]/_}"
-      ws_track_container "$sn"; ws_track_container "$cn"; ws_track_image "$sn"; ws_track_image "$cn"
+      cn="trezor-bl-env-${v//./_}-${RUN_ID}.nix"
+      track_build_env "$cn" "$tag"
       local blModels; blModels=$(IFS=,; echo "${MODELS[*]}")
       ( cd "$dir" && for x in "${MODELS[@]}"; do mkdir -p "build/core-${x}" "build/core-${x}-bitcoinonly"; done \
         && CONTAINER_NAME="$cn" ./build-docker.sh --models "$blModels" --targets bootloader --skip-bitcoinonly "$tag" ) \
@@ -684,12 +723,12 @@ for m in "${MODELS[@]}"; do
 done
 
 if [[ "$verdict" == "reproducible" ]]; then
-  write_results "reproducible" "${PRODUCT} v${version} (${firmwareType}; ${MODELS[*]}) reproducible from the tagged repository via build-docker.sh at core/v${normalizedVersion} (commit ${commit}); ${summary}official firmware-header signature (offset 1983, 65B) zeroed before SHA-256 comparison."
+  write_results "reproducible" "${PRODUCT} v${version} (${firmwareType}; ${MODELS[*]}) reproducible from the tagged repository via build-docker.sh at core/v${normalizedVersion} (commit ${commit}); ${summary}official firmware-header signature (offset 1983, 65B) zeroed before SHA-256 comparison." "${OFFICIAL_HASH[@]}"
   echo
   echo "${PRODUCT} verification finished!"
   exit "$EXIT_OK"
 else
-  write_results "not_reproducible" "${PRODUCT} v${version} (${firmwareType}; ${MODELS[*]}) not reproducible (firmware and bootloader must both match): ${summary}firmware signature zeroed at offset 1983, 65B."
+  write_results "not_reproducible" "${PRODUCT} v${version} (${firmwareType}; ${MODELS[*]}) not reproducible (firmware and bootloader must both match): ${summary}firmware signature zeroed at offset 1983, 65B." "${OFFICIAL_HASH[@]}"
   echo
   echo "${PRODUCT} verification finished!"
   exit "$EXIT_FAIL"
