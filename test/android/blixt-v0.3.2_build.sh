@@ -100,7 +100,7 @@ DL=(
 "jdk17|https://cdn.azul.com/zulu/bin/zulu17.68.203-ca-jdk17.0.20.1-win_x64.zip|552a335d5342c800fd03b45a23bb1136f5aa5562193542ece506d8c44b0c60d9"
 "ct|https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip|4d6931209eebb1bfb7c7e8b240a6a3cb3ab24479ea294f3539429574b1eec862")
 GO_VERSION="go1.25.3"
-# breez/lspd is gone: lnd needs its go.mod; same commit from a fork, via a file proxy.
+# breez/lspd is gone: its go.mod from a fork, same commit, via a file proxy.
 LM="proxy/github.com/breez/lspd/@v/v0.0.0-20210211151315-ece77f65e116.mod"
 APKTOOL_URL="https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar"
 APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
@@ -390,7 +390,7 @@ ws_ok "gradle-wrapper.jar matches Gradle ${gv}'s published sha256."
 TURBO="$(grep -oE '"[a-z0-9]+-react-native-turbo-lnd-[0-9a-f]{7}"\]' "${W}/p/blixt-wallet/bun.lock" | head -n1 | tr -d '"]')"
 [[ -n "$TURBO" ]] || nov "bun.lock names no react-native-turbo-lnd GitHub folder."
 
-ws_section "lnd MOBILE BINDINGS (make mobile-rpc, lnrpc/Dockerfile)"
+ws_section "lnd MOBILE BINDINGS (make mobile-rpc mobile-cgo-mode)"
 ws_track_image "$PROTO_IMG"
 sed "s|^FROM golang:1.25.3-bookworm\$|FROM ${GO_IMG}|" "${W}/p/lnd_use-this-one/lnrpc/Dockerfile" > "${W}/tools/Dockerfile.proto"
 grep -q "^FROM ${GO_IMG}\$" "${W}/tools/Dockerfile.proto" || nov "lnrpc/Dockerfile is not FROM golang:1.25.3-bookworm: update the script."
@@ -402,8 +402,8 @@ bg_wait "${CTR[@]}" build "${targs[@]}" "${W}/p/lnd_use-this-one/lnrpc" || nov "
 # shellcheck disable=SC2046
 logged "${W}/protos.log" ws_ctr run --rm --platform "$PLATFORM" $(ws_user_flags) -e HOME=/tmp -e UID="$(id -u)" -e COMPILE_MOBILE=1 -e SUBSERVER_PREFIX=1 \
   -v "${W}/p/lnd_use-this-one:/build" "$PROTO_IMG" || nov "lnd's gen_protos.sh failed (see ${W}/protos.log)."
-tools -w /w/p/lnd_use-this-one --entrypoint sh "$TOOLS_IMG" -c 'git describe --tags --dirty > /w/lnd-describe.txt && git status --porcelain > /w/lnd-status.txt' \
-  || nov "git describe failed in the lnd tree."
+tools -w /w/p/lnd_use-this-one --entrypoint sh "$TOOLS_IMG" -c 'sed -i "s/package lndmobile/package main/" mobile/*.go && git describe --tags --dirty > /w/lnd-describe.txt && git status --porcelain > /w/lnd-status.txt' \
+  || nov "mobile-cgo-mode or git describe failed."
 LND_DESC="$(cat "${W}/lnd-describe.txt")" LND_DIRTY="$(grep -c . "${W}/lnd-status.txt" || true)"
 ws_info "lnd after mobile-rpc: ${LND_DESC}; ${LND_DIRTY} changed or new path(s) (${W}/lnd-status.txt). Official: ${OFF_LDF##*=}"
 
@@ -423,7 +423,7 @@ $env:JAVA_HOME = "$W\jdk21"; $env:BUN_INSTALL_CACHE_DIR = "$U\.bun\install\cache
 $env:Path = "$W\jdk21\bin;$W\node;$W\bun;C:\Program Files\Go\bin;C:\Program Files\Git\cmd;$env:Path"
 trap { "ERROR: $_"; exit 59 }
 function X {  # X CODE CMD ARGS: no declared parameters, so no argument of CMD can bind to one;
-  # $r always an array: a lone argument assigned from $args is a string, and @r splats it letter by letter.
+  # @(): else a lone argument is a string, and @r splats its letters.
   $c, $e = $args[0, 1]; $r = @($args | Select-Object -Skip 2); if (!(Get-Command $e -ErrorAction SilentlyContinue)) { "not found: $e"; exit $c }
   $global:LASTEXITCODE = 0; & $e @r 2>&1 | ForEach-Object { "$_" }; if ($LASTEXITCODE) { "FAILED (exit $LASTEXITCODE): $e $r"; exit $c }
 }
@@ -668,7 +668,7 @@ ws_write_yaml "$verdict" "Blixt Wallet ${VERSION} (${VCODE}) ${SRC} vs tag ${TAG
 Build: Windows Server 2022 VM at the developer's paths (C:/Users/CocoT1/..., as the official .so files record), Hermes via android/hermesc.cmd in WSL 1 (Debian 12): bun 1.3.9 install --frozen-lockfile, ${how}; Gradle on Zulu JDK 21.0.10, JDK 17.0.20.1 as toolchain, Node 22.22.0 (the developer's bun, Node and JDK versions are not known).${TURBO_NOTE}
 liblnd.so (C11): rebuilt in the VM from lnd ${LNDC} (named in its build info; upstream tags plus hsjoberg/lnd), android-cgo recipe, Go ${GO_VERSION} at C:/Program Files/Go, GOPATH C:/Users/CocoT1/go, NDK 28.2.13676358 API 35; Go bindings from lnd's proto image. Ours: ${LND_DESC}, ${LND_DIRTY} changed or new path(s); official: ${OFF_LDF##*=}. ${LIBLND_NOTE}
 Not rebuilt (C11 rollout): libreactnativenitrotor-prebuilt.a from react-native-nitro-tor 0.5.2 (smolcars, npm; sha256 ${NITRO:-unknown}), linked into libcxx-react-native-nitro-tor.so.
-github.com/breez/lspd is gone from GitHub and proxy.golang.org: lnd needs its go.mod at ece77f65e116 (via djkazic/breez v0.0.8), from the same commit in JssDWt/lspd (sha256-pinned, as go.sum) via a file proxy.
+github.com/breez/lspd is gone from GitHub and proxy.golang.org: lnd needs its go.mod at ece77f65e116 (via djkazic/breez v0.0.8), from the same commit in JssDWt/lspd (pinned, as go.sum) via a file proxy.
 Not in git: proto/lightning.js and .d.ts, the developer's gen-proto (package.json until ad3ba2b) plus -p proto, which its imports need; protobufjs-cli 2.0.0 from bun.lock. The file order changes it: a possible cause if the JS bundle differs. Release signing: the repo's debug.keystore (signature only).
 Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(cut -d' ' -f2- "${W}/cmp/counted.txt" | head -n5 | paste -sd';' -)")$([[ -s "${W}/cmp/res-diff.txt" ]] && echo ". Decoded resources: $(head -n4 "${W}/cmp/res-diff.txt" | sed 's/^[^:]*: //' | paste -sd' ' -)"). Accepted (WS #574): ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match)." "${HASHES[@]}"
 [[ "$verdict" == reproducible ]] && exit 0
