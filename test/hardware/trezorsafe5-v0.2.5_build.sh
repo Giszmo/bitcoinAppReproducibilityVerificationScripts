@@ -2,7 +2,7 @@
 # ==============================================================================
 # trezorsafe5_build.sh - Trezor Safe 5 (T3T1) Firmware Reproducible Build Verification
 # ==============================================================================
-# Version:           v0.2.4
+# Version:           v0.2.5
 # Organization:      WalletScrutiny.com
 # Last modified by:  Claude Code for Danny
 # Last modified on:  2026-12-17
@@ -73,7 +73,7 @@
 set -eE
 
 # ---- Globals (paths captured before any cd) ---------------------------------
-SCRIPT_VERSION="v0.2.4"
+SCRIPT_VERSION="v0.2.5"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256=""
 workDir=""
@@ -485,18 +485,26 @@ build_firmware() {
     buildOut=$(awk '/^>>> DOCKER RUN core/ { out = ""; started = 1 } started { out = out $0 "\n" } END { printf "%s", out }' "$step2Log")
     # A network failure (DNS, connection, download), a full disk or a killed compiler or shell
     # says nothing about the source either, even when cargo then reports "could not compile".
-    local infraRe='Could not resolve|Temporary failure in name resolution|Name or service not known|failed to lookup address|dns error|Network is unreachable|Connection (refused|reset|timed out)|Operation timed out|failed to (download|get|fetch|update)|spurious network error|error sending request|unable to access|SSL connect error|No space left on device|Disk quota exceeded|Cannot allocate memory|signal: 9, SIGKILL|(^|[[:space:]])Killed([[:space:]]|$)|command not found|Permission denied'
+    # So does a tool cargo could not run (could not execute process ... os error 2).
+    local infraRe='Could not resolve|Temporary failure in name resolution|Name or service not known|failed to lookup address|dns error|Network is unreachable|Connection (refused|reset|timed out)|Operation timed out|failed to (download|get|fetch|update)|spurious network error|error sending request|unable to access|SSL connect error|No space left on device|Disk quota exceeded|Cannot allocate memory|signal: 9, SIGKILL|(^|[[:space:]])Killed([[:space:]]|$)|command not found|Permission denied|could not execute process|\(os error [0-9]+\)'
     if grep -qE "$infraRe" <<< "$buildOut"; then
       no_verdict "the build failed on the network, disk, memory or environment, not on the source: $(grep -m1 -E "$infraRe" <<< "$buildOut" | cut -c1-160)"
     fi
     if [[ "$built" == 1 ]]; then
       no_verdict "build-docker.sh failed after it had written every firmware.bin (a post-build step such as its chown), so this is no build failure"
     fi
-    # Clear source build errors: rustc (error[E0425]), cargo's "could not compile", a C or
-    # assembler diagnostic (file.c:12:5: error:), and the linker (undefined reference, a memory
-    # region overflow, collect2/ld errors).
-    local srcRe='error\[E[0-9]{4}\]|error: could not compile|\.(c|h|cc|cpp|s|S|rs|py):[0-9]+(:[0-9]+)?: (fatal )?error:|undefined reference to|region `?[A-Za-z0-9_]+'"'"'? overflowed by|collect2: error|ld(\.[a-z]+)?: error'
-    srcErr=$(grep -m1 -E "$srcRe" <<< "$buildOut" | cut -c1-160 || true)
+    # Clear source build errors are concrete diagnostics only: rustc with an error code
+    # (error[E0425]) or an "error:" followed by its " --> file.rs:L:C" location, a C or
+    # assembler diagnostic (file.c:12:5: error:), and the linker's own findings (undefined
+    # reference, multiple definition, a memory region overflow). Summaries such as cargo's
+    # "could not compile" or collect2's "ld returned 1 exit status" name no cause, so they
+    # are not enough on their own.
+    local srcRe='error\[E[0-9]{4}\]|\.(c|h|cc|cpp|s|S):[0-9]+(:[0-9]+)?: (fatal )?error:|undefined reference to|multiple definition of|region `?[A-Za-z0-9_]+'"'"'? overflowed by'
+    srcErr=$(awk '/^error: / && !/^error: could not compile/ { e = $0; next }
+                  e != "" && /^[[:space:]]*--> [^[:space:]]+\.rs:[0-9]+:[0-9]+/ { print e; exit }
+                  { e = "" }' <<< "$buildOut")
+    [[ -n "$srcErr" ]] || srcErr=$(grep -m1 -E "$srcRe" <<< "$buildOut" || true)
+    srcErr=$(cut -c1-160 <<< "$srcErr")
     if [[ -z "$srcErr" ]]; then
       no_verdict "the build ended (exit ${rc}, every firmware.bin written: ${built}) without a clear source build error after >>> DOCKER RUN core"
     fi
