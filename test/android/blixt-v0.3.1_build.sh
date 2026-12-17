@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# blixt-v0.3.0_build.sh - Blixt Wallet (com.blixtwallet) Android reproducible build verification
-# Version:          v0.3.0
+# blixt-v0.3.1_build.sh - Blixt Wallet (com.blixtwallet) Android reproducible build verification
+# Version:          v0.3.1
 # Last modified by: Claude Opus 5.5 for Danny Garcia
 # Last modified on: 2026-12-17
 # Organization:     WalletScrutiny.com
@@ -19,8 +19,8 @@
 # Changelog: script-notes/android/com.blixtwallet/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
 
-SCRIPT_NAME="blixt-v0.3.0_build.sh"
-SCRIPT_VERSION="v0.3.0"
+SCRIPT_NAME="blixt-v0.3.1_build.sh"
+SCRIPT_VERSION="v0.3.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -421,8 +421,9 @@ $env:ANDROID_HOME = $S; $env:ANDROID_SDK_ROOT = $S; $env:GRADLE_USER_HOME = "$U\
 $env:JAVA_HOME = "$W\jdk21"; $env:BUN_INSTALL_CACHE_DIR = "$U\.bun\install\cache"
 $env:Path = "$W\jdk21\bin;$W\node;$W\bun;C:\Program Files\Go\bin;C:\Program Files\Git\cmd;$env:Path"
 trap { "ERROR: $_"; exit 59 }
-function X {  # X CODE CMD ARGS: no declared parameters, so no argument of CMD can bind to one
-  $c, $e, $r = $args; if (!(Get-Command $e -ErrorAction SilentlyContinue)) { "not found: $e"; exit $c }
+function X {  # X CODE CMD ARGS: no declared parameters, so no argument of CMD can bind to one;
+  # $r always an array: a lone argument assigned from $args is a string, and @r splats it letter by letter.
+  $c, $e = $args[0, 1]; $r = @($args | Select-Object -Skip 2); if (!(Get-Command $e -ErrorAction SilentlyContinue)) { "not found: $e"; exit $c }
   $global:LASTEXITCODE = 0; & $e @r 2>&1 | ForEach-Object { "$_" }; if ($LASTEXITCODE) { "FAILED (exit $LASTEXITCODE): $e $r"; exit $c }
 }
 switch ($P) {
@@ -464,8 +465,8 @@ switch ($P) {
     Copy-Item "$L\build\android\arm64-v8a\liblnd.so" android\app\src\main\jniLibs\arm64-v8a\ -ErrorAction Stop
     # proto/lightning.js is gitignored: gen-proto as it was until ad3ba2b, globs in name order, plus -p proto
     # (invoices, router and walletkit .proto import "lightning.proto"; without it pbjs stops with ENOENT).
-    $f = @(Get-ChildItem proto -Filter *.proto -File) + @(Get-ChildItem proto -Directory | ForEach-Object { Get-ChildItem $_.FullName -Filter *.proto -File }) |
-      ForEach-Object { $_.FullName.Substring($B.Length + 1).Replace('\', '/') }
+    $f = @(@(Get-ChildItem proto -Filter *.proto -File) + @(Get-ChildItem proto -Directory | ForEach-Object { Get-ChildItem $_.FullName -Filter *.proto -File }) |
+      ForEach-Object { $_.FullName.Substring($B.Length + 1).Replace('\', '/') })
     X 35 node node_modules\protobufjs-cli\bin\pbjs -t static-module -w es6 --force-long -p proto -o proto/lightning.js @f
     X 35 node node_modules\protobufjs-cli\bin\pbts -o proto/lightning.d.ts proto/lightning.js
     "NITRO $((Get-FileHash node_modules\react-native-nitro-tor\android\src\main\jni\libs\arm64-v8a\libreactnativenitrotor-prebuilt.a).Hash)"
