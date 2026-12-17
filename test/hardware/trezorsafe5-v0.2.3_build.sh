@@ -2,7 +2,7 @@
 # ==============================================================================
 # trezorsafe5_build.sh - Trezor Safe 5 (T3T1) Firmware Reproducible Build Verification
 # ==============================================================================
-# Version:           v0.2.2
+# Version:           v0.2.3
 # Organization:      WalletScrutiny.com
 # Last modified by:  Claude Code for Danny
 # Last modified on:  2026-12-17
@@ -38,8 +38,12 @@
 # - Prepares Trezor's build environment with build-docker.sh --init-only (downloads only; a
 #   failure here writes no verdict), then builds with build-docker.sh --no-init
 #   (--targets firmware, one edition, selected models). In that step a failure during its
-#   environment refresh, or after every firmware.bin was written, is no verdict; a failure
-#   in the build itself is ftbfs
+#   environment refresh, after every firmware.bin was written, or from the container runtime
+#   (exit 125, 137, 143), a full disk or a kill is no verdict; a failure in the build itself
+#   is ftbfs
+# - Checks Trezor's signatures on the official firmware and on the committed bootloader with
+#   the production keys of the tagged source, offline in the build environment; a failed
+#   check gives no verdict
 # - Gives the workspace the caller's own group without setgid, so a setgid caller folder
 #   cannot break build-docker.sh's chown under rootless podman
 # - Zeroes the official file's 65-byte firmware-header signature at offset 1024 + 959 = 1983
@@ -69,7 +73,7 @@
 set -eE
 
 # ---- Globals (paths captured before any cd) ---------------------------------
-SCRIPT_VERSION="v0.2.2"
+SCRIPT_VERSION="v0.2.3"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256=""
 workDir=""
@@ -386,6 +390,8 @@ prepare() {
   echo -e "${GREEN}Repository prepared at commit: $commit${NC}"
 }
 
+SIG_NOTE=""
+FW_SNAPSHOT=""
 declare -A OFFICIAL_HASH=() ZEROED_HASH=() BUILT_HASH=() FINGERPRINT=() SEEK=() MATCH=()
 
 download_official() {
@@ -417,7 +423,7 @@ build_firmware() {
   # Per-run image/container name (revision, edition, version, run id). build-docker.sh names
   # its snapshot image and container CONTAINER_NAME-<tag>-<alpine arch>, so the run id keeps
   # parallel runs apart and lets cleanup remove exactly this run's images.
-  local modelsCsv m buildArgs step2Log rc built
+  local modelsCsv m buildArgs step2Log rc built alpineArch
   local edition="standard"
   skipFlag="--skip-bitcoinonly"
   if [[ "$firmwareType" == "bitcoin-only" ]]; then edition="bitcoinonly"; skipFlag="--skip-normal"; fi
@@ -428,6 +434,8 @@ build_firmware() {
   # which uses the environment image) the snapshot and environment images.
   track_build_env "$CONTAINER_NAME" "$tagRef"
   WS_CHOWN_IMAGE="$CONTAINER_NAME"
+  case "$(uname -m)" in aarch64|arm64) alpineArch=aarch64 ;; *) alpineArch=x86_64 ;; esac
+  FW_SNAPSHOT="${CONTAINER_NAME}-${tagRef//[^a-zA-Z0-9.]/_}-${alpineArch}"   # as build-docker.sh L204
 
   # Only the firmware target, as upstream CI does (.github/workflows/common.yml:
   # --targets 'firmware'). T3T1 has no secmon (no `secmon` key in model.toml); the default list
@@ -460,9 +468,16 @@ build_firmware() {
     if ! grep -q '^>>> DOCKER RUN core' "$step2Log"; then
       no_verdict "build-docker.sh --no-init failed while refreshing the environment (network or dependency download), before the build started"
     fi
-    # A full disk or a killed compiler says nothing about the source.
-    if grep -qE 'No space left on device|Cannot allocate memory|signal: 9, SIGKILL' "$step2Log"; then
-      no_verdict "the build ran out of disk or memory: $(grep -m1 -E 'No space left on device|Cannot allocate memory|signal: 9, SIGKILL' "$step2Log" | cut -c1-160)"
+    # The container runtime's own exit codes: 125 the container did not start, 137 and 143
+    # it was killed (SIGKILL, often out of memory; SIGTERM). Neither says anything about the source.
+    case "$rc" in
+      125) no_verdict "the build container did not start (exit 125 from the container runtime)" ;;
+      137|143) no_verdict "the build container was killed (exit ${rc}: signal $(( rc - 128 )))" ;;
+    esac
+    # A full disk or a killed compiler or shell says nothing about the source either.
+    local resourceRe='No space left on device|Cannot allocate memory|signal: 9, SIGKILL|(^|[[:space:]])Killed([[:space:]]|$)'
+    if grep -qE "$resourceRe" "$step2Log"; then
+      no_verdict "the build ran out of disk or memory or was killed: $(grep -m1 -E "$resourceRe" "$step2Log" | cut -c1-160)"
     fi
     built=1
     for m in "${MODELS[@]}"; do [[ -s "build/core-${m}${editionSuffix}/firmware/firmware.bin" ]] || built=0; done
@@ -496,6 +511,45 @@ build_firmware() {
     fi
     FINGERPRINT[$m]="$fp"
   done
+}
+
+# ---- Signatures (C13) -----------------------------------------------------------
+# Only the signature fields are set aside in the comparison, so check those against Trezor's
+# production keys from the tagged source (python/src/trezorlib/firmware/models.py), with
+# trezorlib from the same tag, inside this run's build environment, with no network:
+# the official firmware (vendor header signed by the bootloader keys, firmware header by the
+# vendor header's keys, code hashes) and the committed signed bootloader the firmware embeds
+# (boardloader keys). This is the authenticity check of upstream's own
+# core/tools/trezor_core_tools/verify_signed_firmware.py. A failure gives no verdict.
+verify_signatures() {
+  cd "$workDir"
+  local m files=() out rc
+  for m in "${MODELS[@]}"; do
+    files+=("official_${m}.bin")
+    [[ -f "trezor-firmware/core/embed/models/${m}/bootloaders/bootloader_${m}.bin" ]] \
+      && files+=("trezor-firmware/core/embed/models/${m}/bootloaders/bootloader_${m}.bin")
+  done
+  cat > ws-verify-signatures.py <<'PY'
+import sys
+from trezorlib._internal import firmware_headers as fh
+for p in sys.argv[1:]:
+    img = fh.parse_image(open("/w/" + p, "rb").read(), strict=True)
+    if not img.signature_present():
+        sys.exit(f"{p}: no signature present")
+    img.verify()  # production keys; raises on a bad signature or bad code hashes
+    print(f"{p}: {type(img).__name__} signature GENUINE (production keys)")
+PY
+  echo "Checking Trezor's signatures with production keys from core/v${normalizedVersion}..."
+  rc=0
+  out=$(ws_ctr run --rm --network=none -v "$workDir:/w:ro" "$FW_SNAPSHOT" \
+    /nix/var/nix/profiles/default/bin/nix-shell --run \
+    "cd /reproducible-build/trezor-firmware && uv run --offline python /w/ws-verify-signatures.py ${files[*]}" 2>&1) || rc=$?
+  printf '%s\n' "$out" | tail -n 20
+  if [[ "$rc" != 0 ]] || [[ "$(grep -c 'signature GENUINE' <<< "$out")" != "${#files[@]}" ]]; then
+    no_verdict "Trezor signature check failed (exit ${rc}): $(printf '%s\n' "$out" | tail -n 1 | cut -c1-200)"
+  fi
+  SIG_NOTE="signatures of the official firmware and the committed bootloader verified with production keys from core/v${normalizedVersion}"
+  echo -e "${GREEN}${SIG_NOTE}${NC}"
 }
 
 compare_firmware() {
@@ -638,6 +692,7 @@ echo
 prepare
 download_official
 build_firmware
+verify_signatures
 compare_firmware
 build_bootloaders
 
@@ -655,7 +710,8 @@ print_hash_legend() {
   echo "fingerprint   (after End) Trezor's firmware fingerprint of the build (header with"
   echo "              signatures cleared), the value a Trezor shows during a firmware update."
   echo
-  echo "MATCH means builtHash == zeroedHash. It does NOT verify Trezor's signature."
+  echo "MATCH means builtHash == zeroedHash. Trezor's signatures on the official firmware and"
+  echo "              the committed bootloader were checked separately with production keys."
   echo "bootloader    (in Diff) SHA-256 of the bootloader built from its core/bl tag, before"
   echo "              signing. The signed committed file's hash is after End; never publish it."
   echo "----------------------------------"
@@ -723,12 +779,12 @@ for m in "${MODELS[@]}"; do
 done
 
 if [[ "$verdict" == "reproducible" ]]; then
-  write_results "reproducible" "${PRODUCT} v${version} (${firmwareType}; ${MODELS[*]}) reproducible from the tagged repository via build-docker.sh at core/v${normalizedVersion} (commit ${commit}); ${summary}official firmware-header signature (offset 1983, 65B) zeroed before SHA-256 comparison." "${OFFICIAL_HASH[@]}"
+  write_results "reproducible" "${PRODUCT} v${version} (${firmwareType}; ${MODELS[*]}) reproducible from the tagged repository via build-docker.sh at core/v${normalizedVersion} (commit ${commit}); ${summary}official firmware-header signature (offset 1983, 65B) zeroed before SHA-256 comparison; ${SIG_NOTE}." "${OFFICIAL_HASH[@]}"
   echo
   echo "${PRODUCT} verification finished!"
   exit "$EXIT_OK"
 else
-  write_results "not_reproducible" "${PRODUCT} v${version} (${firmwareType}; ${MODELS[*]}) not reproducible (firmware and bootloader must both match): ${summary}firmware signature zeroed at offset 1983, 65B." "${OFFICIAL_HASH[@]}"
+  write_results "not_reproducible" "${PRODUCT} v${version} (${firmwareType}; ${MODELS[*]}) not reproducible (firmware and bootloader must both match): ${summary}firmware signature zeroed at offset 1983, 65B; ${SIG_NOTE}." "${OFFICIAL_HASH[@]}"
   echo
   echo "${PRODUCT} verification finished!"
   exit "$EXIT_FAIL"
