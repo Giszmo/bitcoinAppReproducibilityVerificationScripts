@@ -488,11 +488,13 @@ vm_hash() { vm_ssh "powershell -NoProfile -Command (Get-FileHash '$1').Hash" < /
 vm_scp() {  # vm_scp HOSTDIR FROM TO: scp with the VM key, HOSTDIR at /f
   local d="$1"; shift
   local o; for o in -q -O; do
-    ws_ctr run --rm --network host -v "${W}/vm/key:/k:ro" -v "${d}:/f" --entrypoint scp "$TOOLS_IMG" -q "$o" "${SSH_OPTS[@]}" -P "$VM_PORT" "$@" 2>/dev/null && return 0
+    ws_ctr run --rm --network host -v "${W}/vm/key:/k:ro" -v "${d}:/f" --entrypoint scp "$TOOLS_IMG" -q "$o" "${SSH_OPTS[@]}" -P "$VM_PORT" "$@" && return 0
   done; return 1
 }
 vm_put() { vm_scp "${W}/vmin" "/f/$1" "Docker@127.0.0.1:C:/ws/$1" && [[ "$(vm_hash "C:\\ws\\$1")" == "$(ws_sha256 "${W}/vmin/$1")" ]] || nov "Could not copy $1 into the VM intact."; }
-vm_get() { vm_scp "$2" "Docker@127.0.0.1:C:/ws/out/$1" /f/ && [[ "$(vm_hash "C:\\ws\\out\\$1")" == "$(ws_sha256 "$2/$1")" ]] || nov "Could not copy $1 out of the VM intact."; }
+vm_get() {  # retried: one scp stopped at 200 KiB
+  local i; for i in 1 2 3; do vm_scp "$2" "Docker@127.0.0.1:C:/ws/out/$1" /f/ && [[ "$(vm_hash "C:\\ws\\out\\$1")" == "$(ws_sha256 "$2/$1")" ]] && return 0; sleep 30; done
+  nov "Could not copy $1 out of the VM intact."; }
 vm_wait() {  # vm_wait WHAT: until SSH answers (15 min)
   for _ in $(seq 1 90); do
     vm_ssh "type C:\\OEM\\done.txt" < /dev/null > /dev/null 2>&1 && return 0
@@ -527,7 +529,7 @@ for i in $(seq 1 60); do
   [[ "$i" -lt 60 ]] || nov "WSL was not enabled 15 min after the reboot."
 done
 logged "${W}/vm-setup.log" vm_ps -P setup || nov "VM setup failed: WSL, Windows tools or Android SDK (see ${W}/vm-setup.log)."
-ws_info "Sources into C:\\Users\\CocoT1\\Projects (blixt-wallet, lnd_use-this-one)..."
+ws_info "Sources into C:\\Users\\CocoT1\\Projects..."
 tools --entrypoint tar "$TOOLS_IMG" -cf - -C /w/p blixt-wallet lnd_use-this-one \
   | vm_ssh "tar -xf - -C C:/Users/CocoT1/Projects" || nov "Could not copy the sources into the VM."
 
@@ -655,7 +657,7 @@ for o in "${W}"/cmp/dec/*_o; do
   [[ -d "$o/res" && -d "${o%_o}_b/res" ]] && diff -r "$o/res" "${o%_o}_b/res" | grep -E '^[<>]' | sed -E "s/^< +/official /; s/^> +/built /; s|^|${o##*/}: |" >> "${W}/cmp/res-diff.txt" || true
 done
 ws_diff_preview "${W}/cmp/res-diff.txt"
-# Our liblnd.so is in the built APKs; a Play set without the ABI split counts a liblnd.so difference here.
+# Play set without the ABI split: count liblnd.so here.
 if [[ "$lo" != "$lb" && -z "$ABIS" && "$MODE" == play ]]; then COUNTED=$((COUNTED + 1)); echo "liblnd.so (rebuilt, not in the given set) differs" >> "${W}/cmp/counted.txt"; fi
 
 ws_section "RESULT"
