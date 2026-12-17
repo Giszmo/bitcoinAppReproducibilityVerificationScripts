@@ -2,7 +2,7 @@
 # ==============================================================================
 # trezorsafe5_build.sh - Trezor Safe 5 (T3T1) Firmware Reproducible Build Verification
 # ==============================================================================
-# Version:           v0.2.3
+# Version:           v0.2.4
 # Organization:      WalletScrutiny.com
 # Last modified by:  Claude Code for Danny
 # Last modified on:  2026-12-17
@@ -73,7 +73,7 @@
 set -eE
 
 # ---- Globals (paths captured before any cd) ---------------------------------
-SCRIPT_VERSION="v0.2.3"
+SCRIPT_VERSION="v0.2.4"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256=""
 workDir=""
@@ -454,47 +454,56 @@ build_firmware() {
 
   # Step 2, the build itself (upstream --no-init) in the snapshot from step 1. Before the
   # build, build-docker.sh refreshes the snapshot (git fetch, submodules, uv sync, cargo fetch),
-  # which uses the network; the build starts at its ">>> DOCKER RUN core" line. So a failure
-  # before that line is no verdict, a failure after it is ftbfs, and a failure after every
-  # firmware.bin was already written (the final chown) is no verdict too.
+  # which uses the network; the build starts at its ">>> DOCKER RUN core" line. The build
+  # still uses the network after that line (cargo updates the crates.io index for each xtask
+  # target). So ftbfs needs a clear source build error (compiler or linker) in the output after
+  # that line; every other failure is no verdict: before the line, a container runtime exit,
+  # a network, disk or memory failure, a failure after every firmware.bin was written (the
+  # final chown), or a failure that names no build error at all.
   echo "Building ${firmwareType} firmware for ${modelsCsv}..."
   step2Log="$workDir/build-step2.log"
-  local st
+  local st buildOut srcErr
   ./build-docker.sh "${buildArgs[@]}" --no-init "$tagRef" 2>&1 | tee "$step2Log"
   st=("${PIPESTATUS[@]}"); rc="${st[0]}"
   [[ "${st[1]}" == 0 ]] || no_verdict "could not write the build log ${step2Log} (tee exit ${st[1]})"
-  if [[ "$rc" != 0 ]]; then
-    echo -e "${RED}Build failed (exit ${rc})!${NC}"
+  built=1
+  for m in "${MODELS[@]}"; do [[ -s "build/core-${m}${editionSuffix}/firmware/firmware.bin" ]] || built=0; done
+  if [[ "$rc" != 0 || "$built" != 1 ]]; then
+    echo -e "${RED}Build failed (exit ${rc}, every firmware.bin written: ${built})!${NC}"
     if ! grep -q '^>>> DOCKER RUN core' "$step2Log"; then
       no_verdict "build-docker.sh --no-init failed while refreshing the environment (network or dependency download), before the build started"
     fi
-    # The container runtime's own exit codes: 125 the container did not start, 137 and 143
-    # it was killed (SIGKILL, often out of memory; SIGTERM). Neither says anything about the source.
+    # The container runtime's and shell's own exit codes: 125 the container did not start,
+    # 126 a command could not be executed, 127 a command was not found, 128+n a signal (137
+    # SIGKILL, often out of memory; 143 SIGTERM). None says anything about the source.
     case "$rc" in
       125) no_verdict "the build container did not start (exit 125 from the container runtime)" ;;
-      137|143) no_verdict "the build container was killed (exit ${rc}: signal $(( rc - 128 )))" ;;
+      126) no_verdict "a build command could not be executed (exit 126)" ;;
+      127) no_verdict "a build command was not found (exit 127)" ;;
     esac
-    # A full disk or a killed compiler or shell says nothing about the source either.
-    local resourceRe='No space left on device|Cannot allocate memory|signal: 9, SIGKILL|(^|[[:space:]])Killed([[:space:]]|$)'
-    if grep -qE "$resourceRe" "$step2Log"; then
-      no_verdict "the build ran out of disk or memory or was killed: $(grep -m1 -E "$resourceRe" "$step2Log" | cut -c1-160)"
+    if (( rc > 128 )); then no_verdict "the build was killed (exit ${rc}: signal $(( rc - 128 )))"; fi
+    buildOut=$(awk '/^>>> DOCKER RUN core/ { out = ""; started = 1 } started { out = out $0 "\n" } END { printf "%s", out }' "$step2Log")
+    # A network failure (DNS, connection, download), a full disk or a killed compiler or shell
+    # says nothing about the source either, even when cargo then reports "could not compile".
+    local infraRe='Could not resolve|Temporary failure in name resolution|Name or service not known|failed to lookup address|dns error|Network is unreachable|Connection (refused|reset|timed out)|Operation timed out|failed to (download|get|fetch|update)|spurious network error|error sending request|unable to access|SSL connect error|No space left on device|Disk quota exceeded|Cannot allocate memory|signal: 9, SIGKILL|(^|[[:space:]])Killed([[:space:]]|$)|command not found|Permission denied'
+    if grep -qE "$infraRe" <<< "$buildOut"; then
+      no_verdict "the build failed on the network, disk, memory or environment, not on the source: $(grep -m1 -E "$infraRe" <<< "$buildOut" | cut -c1-160)"
     fi
-    built=1
-    for m in "${MODELS[@]}"; do [[ -s "build/core-${m}${editionSuffix}/firmware/firmware.bin" ]] || built=0; done
     if [[ "$built" == 1 ]]; then
       no_verdict "build-docker.sh failed after it had written every firmware.bin (a post-build step such as its chown), so this is no build failure"
     fi
-    write_results "ftbfs" "${PRODUCT} v${version} (${firmwareType}, ${modelsCsv}): build-docker.sh build failed after the environment and sources were prepared." "${OFFICIAL_HASH[@]}"
+    # Clear source build errors: rustc (error[E0425]), cargo's "could not compile", a C or
+    # assembler diagnostic (file.c:12:5: error:), and the linker (undefined reference, a memory
+    # region overflow, collect2/ld errors).
+    local srcRe='error\[E[0-9]{4}\]|error: could not compile|\.(c|h|cc|cpp|s|S|rs|py):[0-9]+(:[0-9]+)?: (fatal )?error:|undefined reference to|region `?[A-Za-z0-9_]+'"'"'? overflowed by|collect2: error|ld(\.[a-z]+)?: error'
+    srcErr=$(grep -m1 -E "$srcRe" <<< "$buildOut" | cut -c1-160 || true)
+    if [[ -z "$srcErr" ]]; then
+      no_verdict "the build ended (exit ${rc}, every firmware.bin written: ${built}) without a clear source build error after >>> DOCKER RUN core"
+    fi
+    echo -e "${RED}Source build error: ${srcErr}${NC}"
+    write_results "ftbfs" "${PRODUCT} v${version} (${firmwareType}, ${modelsCsv}): the firmware source failed to build: ${srcErr}" "${OFFICIAL_HASH[@]}"
     exit "$EXIT_FAIL"
   fi
-
-  for m in "${MODELS[@]}"; do
-    if [[ ! -f "build/core-${m}${editionSuffix}/firmware/firmware.bin" ]]; then
-      echo -e "${RED}Built firmware not found: build/core-${m}${editionSuffix}/firmware/firmware.bin${NC}"
-      write_results "ftbfs" "${PRODUCT} v${version} (${m}): build completed but firmware.bin not found." "${OFFICIAL_HASH[@]}"
-      exit "$EXIT_FAIL"
-    fi
-  done
   echo -e "${GREEN}Firmware built successfully${NC}"
 
   # Fingerprint Trezor's tooling printed for each build (build/<commit>.fingerprints). Match
