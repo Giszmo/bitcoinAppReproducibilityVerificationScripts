@@ -485,16 +485,12 @@ SSH_OPTS=(-i /k -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o L
 vm_ssh() { ws_ctr run --rm -i --network host -v "${W}/vm/key:/k:ro" --entrypoint ssh "$TOOLS_IMG" "${SSH_OPTS[@]}" -p "$VM_PORT" Docker@127.0.0.1 "$@"; }
 vm_ps() { vm_ssh "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\ws\\bl.ps1 $*" < /dev/null; }
 vm_hash() { vm_ssh "powershell -NoProfile -Command (Get-FileHash '$1').Hash" < /dev/null | tr -d '\r\n' | tr 'A-F' 'a-f' || true; }
-vm_scp() {  # vm_scp HOSTDIR FROM TO: scp with the VM key, HOSTDIR at /f
+vm_scp() {  # vm_scp HOSTDIR FROM TO, HOSTDIR at /f. -O: an SFTP-mode download stops at 200 KiB with exit 0.
   local d="$1"; shift
-  local o; for o in -q -O; do
-    ws_ctr run --rm --network host -v "${W}/vm/key:/k:ro" -v "${d}:/f" --entrypoint scp "$TOOLS_IMG" -q "$o" "${SSH_OPTS[@]}" -P "$VM_PORT" "$@" && return 0
-  done; return 1
+  ws_ctr run --rm --network host -v "${W}/vm/key:/k:ro" -v "${d}:/f" --entrypoint scp "$TOOLS_IMG" -q -O "${SSH_OPTS[@]}" -P "$VM_PORT" "$@"
 }
 vm_put() { vm_scp "${W}/vmin" "/f/$1" "Docker@127.0.0.1:C:/ws/$1" && [[ "$(vm_hash "C:\\ws\\$1")" == "$(ws_sha256 "${W}/vmin/$1")" ]] || nov "Could not copy $1 into the VM intact."; }
-vm_get() {  # retried: one scp stopped at 200 KiB
-  local i; for i in 1 2 3; do vm_scp "$2" "Docker@127.0.0.1:C:/ws/out/$1" /f/ && [[ "$(vm_hash "C:\\ws\\out\\$1")" == "$(ws_sha256 "$2/$1")" ]] && return 0; sleep 30; done
-  nov "Could not copy $1 out of the VM intact."; }
+vm_get() { vm_scp "$2" "Docker@127.0.0.1:C:/ws/out/$1" /f/ && [[ "$(vm_hash "C:\\ws\\out\\$1")" == "$(ws_sha256 "$2/$1")" ]] || nov "Could not copy $1 out of the VM intact."; }
 vm_wait() {  # vm_wait WHAT: until SSH answers (15 min)
   for _ in $(seq 1 90); do
     vm_ssh "type C:\\OEM\\done.txt" < /dev/null > /dev/null 2>&1 && return 0
