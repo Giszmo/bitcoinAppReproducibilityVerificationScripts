@@ -1,9 +1,9 @@
 #!/bin/bash
 #
 # specterwindows_build.sh - Specter Desktop Windows (specterd) Reproducible Build Verifier
-# Version: v0.1.0
+# Version: v0.2.0
 # Last modified by: Danny Garcia, Carol (Buzz), Claude Code
-# Last modified on: 2026-12-02
+# Last modified on: 2026-12-16
 # Organization: WalletScrutiny.com
 # Project: https://github.com/cryptoadvance/specter-desktop
 # LICENSE: MIT License
@@ -15,15 +15,15 @@
 #
 # Rebuilds specterd-vX.Y.Z-win64.zip like release.yml job build-specterd-windows at the release tag,
 # in a Windows Server 2022 VM (dockurr/windows, per-run overlay of a read-only golden image), with the
-# release runner's SDK. The verdict compares the zip byte for byte. Diagnostics: specterd.exe, a zip
-# of the rebuilt exe with the official mtime, and on an exe difference both PyInstaller archives.
+# release runner's SDK. The verdict compares the zip byte for byte. Diagnostics: specterd.exe and,
+# on an exe difference, both PyInstaller archives.
 #
 # Shared steps come from ws-rb-core 1.1.0, pinned by sha256. Usage: --help.
 #
 
 set -euo pipefail
 
-SCRIPT_VERSION="v0.1.0"
+SCRIPT_VERSION="v0.2.0"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1)" || true
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -81,7 +81,7 @@ ws_lib_load
 APP_ID="specter"
 APP_NAME="Specter Desktop specterd (Windows)"
 GH_REPO="cryptoadvance/specter-desktop"
-MIN_VERSION="2.4.0"
+MIN_VERSION="2.5.0"
 
 APP_VERSION=""
 APP_ARCH="x86_64-windows"
@@ -102,11 +102,9 @@ ASSET_NAME=""
 OFF_SHA="N/A"
 OFF_EXE_SHA="N/A"
 BUILT_SHA="N/A"
-CTL_SHA=""
 BUILT_EXE_SHA="N/A"
 CUTOFF=""
-HASHSEED="not set"
-SDE="not set"
+SDE="not logged"
 DIFF_NOTE=""
 DLL_NOTE=""
 DLL_SRC_NOTE=""
@@ -123,8 +121,8 @@ SIG_MANIFEST_STATUS="[WARNING] Manifest signature not checked"
 SIG_DIGEST_STATUS="[WARNING] Digests not checked against a signed manifest"
 SIG_WARNINGS=""
 
-# The 2.4.0 release job 141781893400 ran on windows-2025-vs2026 20261123.321.1: SDK 10.1.26100.9457,
-# setup-python 3.10.11, pip 26.3, PyInstaller 6.11.1, hooks-contrib 2026.10, 7-Zip 26.06. Keep nw.ps1 in sync.
+# The 2.5.0 release job 149994643312 ran on windows-2025-vs2026 20261207.335.1: SDK 10.1.26100.9457,
+# setup-python 3.10.11, pip 26.3.1, PyInstaller 6.11.1, hooks-contrib 2026.11, 7-Zip 26.06. Keep nw.ps1 in sync.
 SDK_VERSION="10.1.26100.9457"
 PY_VERSION="3.10.11"
 # libusb 1.0.23 release (libusb-1.0.23.7z, MS64/dll), as committed in pyinstaller/windll.
@@ -188,7 +186,7 @@ parse_args() {
     done
     [[ -n "$APP_VERSION" ]] || ws_invalid "--version is required"
     APP_VERSION="${APP_VERSION#v}"
-    [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ws_invalid "Invalid --version '${APP_VERSION}' (expected e.g. 2.4.0)"
+    [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ws_invalid "Invalid --version '${APP_VERSION}' (expected e.g. 2.5.0)"
     case "$APP_ARCH" in
         x86_64-windows|win64|windows) APP_ARCH="x86_64-windows" ;;
         *) ws_invalid "Unsupported --arch '${APP_ARCH}'; only x86_64-windows is implemented" ;;
@@ -198,7 +196,7 @@ parse_args() {
         *) ws_invalid "Unsupported --type '${APP_TYPE}'; only tarball (specterd-vX.Y.Z-win64.zip) is implemented, the installer is not yet" ;;
     esac
     [[ "$(printf '%s\n' "$MIN_VERSION" "$APP_VERSION" | sort -V | head -1)" == "$MIN_VERSION" ]] \
-        || ws_invalid "Version ${APP_VERSION} predates ${MIN_VERSION}; the Windows toolchain is pinned from the ${MIN_VERSION} release job"
+        || ws_invalid "Version ${APP_VERSION} predates ${MIN_VERSION}, whose release job first sets PYTHONHASHSEED, SOURCE_DATE_EPOCH and 7z -mt*=off; use specterwindows-v0.1.0 (scripts commit 651e278)"
     ASSET_NAME="specterd-v${APP_VERSION}-win64.zip"
     if [[ -n "$BINARY_PATH" ]]; then
         [[ -e "$BINARY_PATH" ]] || ws_invalid "--binary path does not exist: $BINARY_PATH"
@@ -217,7 +215,7 @@ show_help() {
 specterwindows_build.sh - Specter Desktop specterd (Windows) Reproducible Build Verification
 
 USAGE: specterwindows_build.sh --version VERSION [OPTIONS]
-  --version VERSION    Release version, 2.4.0 or later (v prefix optional)
+  --version VERSION    Release version, 2.5.0 or later (v prefix optional)
   --binary FILE|DIR    Official specterd-vX.Y.Z-win64.zip, or a folder holding it (skips the download)
   --arch ARCH          x86_64-windows (default, only value)
   --type TYPE          tarball (default, only value: the specterd zip)
@@ -276,6 +274,10 @@ prepare_official() {
         ws_info "Downloading official release: $url"
         gh_wget "$dest" "$url" || ws_no_verdict "Failed to download: $url"
     fi
+    # PyPI as of the zip's upload, the release job's last step (the zip stores no file times).
+    local lm; lm="$(GITHUB_TOKEN="" tools_c wget -S --spider -q "$url" 2>&1 | sed -n 's/^ *[Ll]ast-[Mm]odified: //p' | tail -1 || true)"
+    [[ -n "$lm" ]] && CUTOFF="$(date -u -d "$lm" +%FT%TZ 2>/dev/null)" || ws_no_verdict "No upload time (Last-Modified) for $url"
+    ws_ok "PyPI cutoff ${CUTOFF} (upload time of the official zip)"
     OFF_SHA="$(ws_sha256 "$dest")"
     ws_ok "Official ${ASSET_NAME} ($(stat -c%s "$dest") bytes) sha256 ${OFF_SHA}"
     # shellcheck disable=SC2016
@@ -331,10 +333,16 @@ resolve_commit() {
     ws_ok "Tag v${APP_VERSION} = commit ${RESOLVED_COMMIT}"
 }
 
-# The tag's release.yml must still run the replayed steps; PYTHONHASHSEED and SOURCE_DATE_EPOCH come
-# from its job when set (not in 2.4.0).
+# The tag's release.yml must still run the replayed steps. Lines naming the seed, the epoch or 7z
+# must be exactly these, in their step: any change is no verdict, naming the step.
+wf_step() {
+    local job="${WORK_DIR}/job-windows.yml" pat="$1" want="$2" step="$3" all in
+    all="$(grep -vE '^ *#' "$job" | grep -E -- "$pat" | sed 's/^ *//' || true)"
+    in="$(awk -v s="- name: ${step}" 'index($0,s){f=1;next} f&&/- name: /{f=0} f' "$job" | grep -vE '^ *#' | grep -E -- "$pat" | sed 's/^ *//' || true)"
+    [[ "$all" == "$want" && "$in" == "$want" ]] || ws_no_verdict "release.yml build-specterd-windows changed ${4:-$pat} in step '${step}' (now: ${all:-none}); update this script"
+}
 check_workflow() {
-    local wf="${WORK_DIR}/release.yml" job="${WORK_DIR}/job-windows.yml" l v
+    local wf="${WORK_DIR}/release.yml" job="${WORK_DIR}/job-windows.yml" l
     gh_wget "$wf" "https://raw.githubusercontent.com/${GH_REPO}/${RESOLVED_COMMIT}/.github/workflows/release.yml" \
         || ws_no_verdict "Could not fetch release.yml at ${RESOLVED_COMMIT}"
     awk '/^  build-specterd-windows:/{f=1;print;next} f&&/^  [A-Za-z0-9_-]+:/{f=0} f' "$wf" > "$job"
@@ -356,15 +364,15 @@ pip install ./dist/cryptoadvance_specter-*.whl
 pip install -r requirements.txt
 echo "$VERSION" > pyinstaller/version.txt
 pyinstaller specterd.spec
-7z a ../../release/specterd-${VERSION}-win64.zip specterd.exe
 EOF
-    for v in PYTHONHASHSEED SOURCE_DATE_EPOCH; do
-        l="$(awk -v k="$v:" '$1 == k {x=$2; gsub(/["\047]/, "", x); print x; exit}' "$job")"
-        [[ -z "$l" || "$l" =~ ^[0-9]+$ ]] || ws_no_verdict "release.yml sets ${v} to '${l}', which this script does not handle"
-        [[ -z "$l" ]] && continue
-        if [[ "$v" == PYTHONHASHSEED ]]; then HASHSEED="$l"; else SDE="$l"; fi
-    done
-    ws_ok "release.yml build-specterd-windows matches the replayed steps (PYTHONHASHSEED ${HASHSEED}, SOURCE_DATE_EPOCH ${SDE})"
+    awk '/^jobs:/{exit} /PYTHONHASHSEED|SOURCE_DATE_EPOCH/{f=1} END{exit !f}' "$wf" && ws_no_verdict "release.yml sets PYTHONHASHSEED or SOURCE_DATE_EPOCH for all jobs; update this script"
+    wf_step PYTHONHASHSEED "PYTHONHASHSEED: '0'" "Build specterd"
+    # shellcheck disable=SC2016
+    wf_step SOURCE_DATE_EPOCH 'export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
+test "$SOURCE_DATE_EPOCH" -gt 0' "Build specterd"
+    # shellcheck disable=SC2016
+    wf_step '(^|[^[:alnum:]])7z ' '7z a -mtm=off -mtc=off -mta=off ../../release/specterd-${VERSION}-win64.zip specterd.exe' "Package release" 7z
+    ws_ok "release.yml build-specterd-windows matches the replayed steps (PYTHONHASHSEED 0, epoch of the tag commit, 7z without file times)"
 }
 
 # ssh/scp from a helper container on the host network; the VM port listens on 127.0.0.1 only.
@@ -429,7 +437,7 @@ start_vm() {
     [[ "$VM_PORT" =~ ^[0-9]+$ ]] || ws_no_verdict "Could not read the VM's SSH port"
     for _ in $(seq 1 90); do
         vm_ssh "type C:\\OEM\\done.txt" > /dev/null 2>&1 && { ws_ok "Windows is up (SSH on 127.0.0.1:${VM_PORT})"; phase_done "VM boot"; return 0; }
-        ws_ctr ps -q --filter "name=${VM_NAME}" | grep -q . || ws_no_verdict "The VM container exited during boot"
+        [[ -n "$(ws_ctr ps -q --filter "name=${VM_NAME}")" ]] || ws_no_verdict "The VM container exited during boot"
         sleep 10
     done
     ws_no_verdict "Windows did not answer over SSH within 15 min"
@@ -439,7 +447,7 @@ start_vm() {
 # under pwsh (whose native stderr does not trip -ErrorAction Stop).
 write_vm_script() {
     cat > "${WORK_DIR}/nw.ps1" << 'PS1'
-param([string]$Phase, [string]$Tag = 'x', [string]$Commit = 'x', [string]$Arg1 = 'x', [string]$Arg2 = 'x', [string]$Arg3 = 'x')
+param([string]$Phase, [string]$Tag = 'x', [string]$Commit = 'x', [string]$Arg1 = 'x')
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
 $T = 'C:\tools'
@@ -456,7 +464,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
     if (!(Test-Path "$T\pwsh\pwsh.exe")) {
         Expand-Archive (Get-Pinned 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.6/PowerShell-7.6.6-win-x64.zip' '02fe458be20493fbdf43f61ea20610b811ee6c738ab1676c61b9cfcd1a33c860') "$T\pwsh"
     }
-    & "$T\pwsh\pwsh.exe" -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Phase $Phase -Tag $Tag -Commit $Commit -Arg1 $Arg1 -Arg2 $Arg2 -Arg3 $Arg3
+    & "$T\pwsh\pwsh.exe" -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Phase $Phase -Tag $Tag -Commit $Commit -Arg1 $Arg1
     exit $LASTEXITCODE
 }
 function Lap($name) { Write-Host ("NW-TIME {0}: {1} min {2} s" -f $name, [int][math]::Floor($sw.Elapsed.TotalMinutes), $sw.Elapsed.Seconds); $sw.Restart() }
@@ -466,12 +474,12 @@ $py = 'C:\hostedtoolcache\windows\Python\3.10.11\x64'
 $src = 'D:\a\specter-desktop\specter-desktop'
 $bash = 'C:\Program Files\Git\bin\bash.exe'
 if ($Phase -eq 'build') {
-    # Arg1 = official zip in the VM, Arg2 = PYTHONHASHSEED, Arg3 = SOURCE_DATE_EPOCH ('x' = unset).
+    # Arg1 = PyPI cutoff (upload time of the official zip).
     $sw = [Diagnostics.Stopwatch]::StartNew()
     tzutil /s UTC
     try { Add-MpPreference -ExclusionPath 'C:\nw', 'D:\a', 'C:\hostedtoolcache'; Set-MpPreference -DisableRealtimeMonitoring $true }
     catch { Write-Warning "Defender not configured (continuing): $_" }
-    # The 2.4.0 runner's SDK, all features (its installer edits the machine PATH).
+    # The release runner's SDK, all features (its installer edits the machine PATH).
     $sdk = { (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -like 'Windows Software Development Kit*' } | ForEach-Object DisplayVersion) -join ', ' }
     if ((& $sdk) -notmatch '10\.1\.26100\.9457') {
@@ -487,15 +495,15 @@ if ($Phase -eq 'build') {
     if (!(Test-Path "$py\python.exe")) {
         $z = Get-Pinned 'https://github.com/actions/python-versions/releases/download/3.10.11-11114431484/python-3.10.11-win32-x64.zip' 'c7c029492644331f01facb97382d1f145882b162d920f6b58b297af22bf459c4'
         Expand-Archive $z C:\nw\py -Force
-        # setup.ps1 upgrades pip to the newest; the release got 26.3.
-        $s = (Get-Content C:\nw\py\setup.ps1 -Raw).Replace('pip install --upgrade --force-reinstall pip ', 'pip install --force-reinstall pip==26.3 ')
-        Need ($s -match 'pip==26\.3') 'setup.ps1 pip line not found'
+        # setup.ps1 upgrades pip to the newest; the release got 26.3.1.
+        $s = (Get-Content C:\nw\py\setup.ps1 -Raw).Replace('pip install --upgrade --force-reinstall pip ', 'pip install --force-reinstall pip==26.3.1 ')
+        Need ($s -match 'pip==26\.3\.1') 'setup.ps1 pip line not found'
         Set-Content C:\nw\py\setup.ps1 $s
         Push-Location C:\nw\py; $env:RUNNER_TOOL_CACHE = 'C:\hostedtoolcache\windows'; & .\setup.ps1; Pop-Location
     }
     $env:Path = "$py;$py\Scripts;$([Environment]::GetEnvironmentVariable('Path', 'Machine'))"
     Need ((& python --version) -eq 'Python 3.10.11') "python $(& python --version), want 3.10.11"
-    Need ((& python -m pip --version) -match '^pip 26\.3 ') "pip $(& python -m pip --version), want 26.3"
+    Need ((& python -m pip --version) -match '^pip 26\.3\.1 ') "pip $(& python -m pip --version), want 26.3.1"
     Need (Test-Path $bash) "Git Bash missing ($bash)"
     if (!(Test-Path "$T\7z\7z.exe")) {
         $p = Start-Process (Get-Pinned 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe' '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec') -Wait -PassThru -ArgumentList '/S', "/D=$T\7z"
@@ -504,7 +512,7 @@ if ($Phase -eq 'build') {
     $env:Path = "$T\7z;$env:Path"
     Need ((Get-Command 7z).Source -eq "$T\7z\7z.exe" -and (Ver "$T\7z\7z.exe") -match '^26\.06\b') "7-Zip $(Ver "$T\7z\7z.exe"), want 26.06"
     Write-Host "SW-PATH $env:Path"
-    Write-Host "Toolchain: PASS (SDK $(& $sdk), Python 3.10.11, pip 26.3, 7-Zip 26.06, $(& git --version), pwsh $($PSVersionTable.PSVersion))"
+    Write-Host "Toolchain: PASS (SDK $(& $sdk), Python 3.10.11, pip 26.3.1, 7-Zip 26.06, $(& git --version), pwsh $($PSVersionTable.PSVersion))"
     Lap 'Python'
 
     # Runner's checkout path and Git default core.autocrlf=true (the release has CRLF text files).
@@ -515,35 +523,13 @@ if ($Phase -eq 'build') {
     Need ($LASTEXITCODE -eq 0) "git clone of $Tag failed"
     $head = (git -C $src rev-parse HEAD).Trim()
     Need ($head -eq $Commit) "checkout HEAD $head is not tag commit $Commit"
-    # PyPI as of the official zip's specterd.exe time stamp (runner clock: UTC).
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zf = [IO.Compression.ZipFile]::OpenRead($Arg1)
-    $cut = ($zf.Entries | Where-Object Name -eq 'specterd.exe').LastWriteTime.DateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"); $zf.Dispose()
-    Write-Host "SW-CUTOFF $cut"
-    $env:PIP_UPLOADED_PRIOR_TO = $cut; $env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
+    $env:PIP_UPLOADED_PRIOR_TO = $Arg1; $env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
     $env:GITHUB_REF = "refs/tags/$Tag"; $env:PYTHON_VERSION = '3.10'
-    if ($Arg2 -ne 'x') { $env:PYTHONHASHSEED = $Arg2 }
-    if ($Arg3 -ne 'x') { $env:SOURCE_DATE_EPOCH = $Arg3 }
     Set-Location $src
     # release.yml steps, as one Git Bash script with the job's shell flags.
     & $bash --noprofile --norc -e -o pipefail C:/nw/steps.sh 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE) { Write-Host "NW-FAIL steps.sh exit code $LASTEXITCODE"; throw 'build failed' }
     Lap 'build'
-    # Control zip: rebuilt exe with the official NTFS mtime (central directory extra field 0x000a).
-    $b = [IO.File]::ReadAllBytes($Arg1); $e = $b.Length - 22; $ft = $null
-    if ([BitConverter]::ToUInt32($b, $e) -eq 0x06054b50) {
-        $c = [BitConverter]::ToUInt32($b, $e + 16); $x = $c + 46 + [BitConverter]::ToUInt16($b, $c + 28); $end = $x + [BitConverter]::ToUInt16($b, $c + 30)
-        while ($x + 20 -le $end) {
-            if ([BitConverter]::ToUInt16($b, $x) -eq 10 -and [BitConverter]::ToUInt16($b, $x + 8) -eq 1) { $ft = [BitConverter]::ToInt64($b, $x + 12); break }
-            $x += 4 + [BitConverter]::ToUInt16($b, $x + 2)
-        }
-    }
-    if ($null -ne $ft) {
-        New-Item -ItemType Directory -Force C:\nw\ctl | Out-Null; Copy-Item "$src\pyinstaller\dist\specterd.exe" C:\nw\ctl\
-        (Get-Item C:\nw\ctl\specterd.exe).LastWriteTimeUtc = [DateTime]::FromFileTimeUtc($ft)
-        Push-Location C:\nw\ctl; & 7z a -bso0 -bsp0 C:\nw\ctl.zip specterd.exe; Pop-Location
-        Write-Host "SW-CTLZIP $((Get-FileHash C:\nw\ctl.zip).Hash.ToLower())"
-    }
     # Where PyInstaller took each DLL from (Analysis TOC).
     Get-ChildItem "$src\pyinstaller\build" -Recurse -Filter 'Analysis-*.toc' | ForEach-Object { Get-Content $_.FullName -Raw } |
         Select-String -AllMatches "\('([^']+\.dll)',\s*'([^']+)',\s*'BINARY'\)" | ForEach-Object { $_.Matches } |
@@ -598,15 +584,22 @@ cd ..
 pip freeze > /c/nw/pip-freeze.txt
 sha256sum pyinstaller/windll/libusb-1.0.dll pyinstaller/tor/tor-win64-*.tar.xz .buildenv/Lib/site-packages/embit/util/prebuilt/*windows*.dll | sed 's/^/SW-PREBUILT /' || true
 echo SW-STEP=compile
+(  # step "Build specterd", with its env
+export PYTHONHASHSEED=0
+export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
+test "$SOURCE_DATE_EPOCH" -gt 0
+echo "SW-SDE $SOURCE_DATE_EPOCH"
 VERSION=${GITHUB_REF#refs/tags/}
 echo "$VERSION" > pyinstaller/version.txt
 cd pyinstaller
 pyinstaller specterd.spec
 cd ..
+)
 echo SW-STEP=package
+VERSION=${GITHUB_REF#refs/tags/}
 mkdir -p release
 cd pyinstaller/dist
-7z a ../../release/specterd-${VERSION}-win64.zip specterd.exe
+7z a -mtm=off -mtc=off -mta=off ../../release/specterd-${VERSION}-win64.zip specterd.exe
 cd ../..
 echo SW-STEP=done
 SH
@@ -618,18 +611,14 @@ COMPILE_ERRORS='SyntaxError|ModuleNotFoundError|ImportError|pyinstaller: error|P
 
 run_build() {
     local log="${WORK_DIR}/build.log" step
-    ws_info "Copying the build driver, steps and official zip into the VM..."
+    ws_info "Copying the build driver and steps into the VM..."
     vm_ssh "mkdir C:\\nw" > /dev/null 2>&1 || true
     vm_push "${WORK_DIR}/nw.ps1" 'C:\nw\nw.ps1'
     vm_push "${WORK_DIR}/steps.sh" 'C:\nw\steps.sh'
-    vm_push "${WORK_DIR}/official/${ASSET_NAME}" "C:\\nw\\${ASSET_NAME}"
-    local seed=x sde=x
-    [[ "$HASHSEED" == "not set" ]] || seed="$HASHSEED"
-    [[ "$SDE" == "not set" ]] || sde="$SDE"
     ws_info "Building inside Windows (SDK ${SDK_VERSION}, Python ${PY_VERSION}, then release.yml's steps): about 30-60 min..."
     # In the background so INT/TERM run the trap now (it removes the VM), not after the build.
     SSH_HELPER="specterwin-ssh-$(date +%s)-$$"
-    { SSH_NAME="$SSH_HELPER" vm_ssh "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\nw\\nw.ps1 -Phase build -Tag v${APP_VERSION} -Commit ${RESOLVED_COMMIT} -Arg1 C:\\nw\\${ASSET_NAME} -Arg2 ${seed} -Arg3 ${sde}" < /dev/null 2>&1 \
+    { SSH_NAME="$SSH_HELPER" vm_ssh "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\nw\\nw.ps1 -Phase build -Tag v${APP_VERSION} -Commit ${RESOLVED_COMMIT} -Arg1 ${CUTOFF}" < /dev/null 2>&1 \
         | tr -d '\r' | tee "$log" || true; } &
     # A failed SSH session is judged from build.log below, not by the ERR trap.
     wait $! || true
@@ -644,7 +633,7 @@ run_build() {
         fi
         ws_no_verdict "Build failed at step ${step:-setup} with no source compile error (network, memory, disk or tooling; build.log in the workspace)"
     fi
-    CUTOFF="$(sed -n 's/^SW-CUTOFF //p' "$log" | head -1)"
+    SDE="$(sed -n 's/^SW-SDE //p' "$log" | head -1)"; SDE="${SDE:-not logged}"
     grep -nE 'SKIP|Skipping' "$log" > "${WORK_DIR}/skip_lines.txt" || true
     if [[ -s "${WORK_DIR}/skip_lines.txt" ]]; then
         ws_warn "$(wc -l < "${WORK_DIR}/skip_lines.txt") build log lines mention SKIP/Skipping (skip_lines.txt)"
@@ -658,7 +647,6 @@ run_build() {
     COPY_SOFT=true; vm_pull 'C:\nw\pip-freeze.txt' "${WORK_DIR}/pip-freeze.txt" || true; COPY_SOFT=false
     BUILT_SHA="$(ws_sha256 "${WORK_DIR}/built/${ASSET_NAME}")"
     BUILT_EXE_SHA="$(ws_sha256 "${WORK_DIR}/built/specterd.exe")"
-    CTL_SHA="$(sed -n 's/^SW-CTLZIP //p' "$log" | head -1)"
     ws_ok "Rebuilt ${ASSET_NAME} sha256 ${BUILT_SHA}, specterd.exe ${BUILT_EXE_SHA}"
     phase_done "copy-out"
 }
@@ -699,10 +687,8 @@ compare_artifacts() {
         ws_ok "${ASSET_NAME} is byte-for-byte IDENTICAL"; verdict=reproducible; rc=0
     else
         # shellcheck disable=SC2016
-        tools_c sh -c 'cmp -l "official/$1" "built/$1" > diff/zip-cmp.txt' sh "$ASSET_NAME" || true
-        ZIP_NOTE="the zip differs in $(wc -l < "${WORK_DIR}/diff/zip-cmp.txt") bytes (diff/zip-cmp.txt)"
-        if [[ "$CTL_SHA" == "$OFF_SHA" ]]; then ZIP_NOTE+="; with the official mtime it is identical: only 7z's stored build time differs"
-        elif [[ -n "$CTL_SHA" ]]; then ZIP_NOTE+="; with the official mtime it still differs"; fi
+        tools_c sh -c 'cmp -l "official/$1" "built/$1" | wc -l > diff/zip-cmp.count; cmp -l "official/$1" "built/$1" | head -n 1000 > diff/zip-cmp.txt' sh "$ASSET_NAME" || true
+        ZIP_NOTE="the zip differs in $(tr -d ' ' < "${WORK_DIR}/diff/zip-cmp.count") bytes (first 1,000 in diff/zip-cmp.txt)"
         ws_warn "$ZIP_NOTE"; [[ "$OFF_EXE_SHA" != "$BUILT_EXE_SHA" ]] || head -n 5 "${WORK_DIR}/diff/zip-cmp.txt"
     fi
     if [[ "$OFF_EXE_SHA" == "$BUILT_EXE_SHA" ]]; then
@@ -710,7 +696,8 @@ compare_artifacts() {
     else
         ws_warn "specterd.exe differs; unpacking both PyInstaller archives in the VM..."
         COPY_SOFT=true
-        if vm_ssh "C:\\tools\\pwsh\\pwsh.exe -NoProfile -File C:\\nw\\nw.ps1 -Phase compare -Arg1 C:\\nw\\${ASSET_NAME}" > "${WORK_DIR}/compare.log" 2>&1; then
+        # The official zip enters the VM only now, after the build.
+        if vm_push "${WORK_DIR}/official/${ASSET_NAME}" "C:\\nw\\${ASSET_NAME}" && vm_ssh "C:\\tools\\pwsh\\pwsh.exe -NoProfile -File C:\\nw\\nw.ps1 -Phase compare -Arg1 C:\\nw\\${ASSET_NAME}" > "${WORK_DIR}/compare.log" 2>&1; then
             for f in m-official m-built dll-versions.txt pe-timestamps.txt; do
                 vm_pull "C:\\nwcmp\\${f}" "${WORK_DIR}/diff/${f}" || DIFF_NOTE="the manifests could not be copied out of the VM"
             done
@@ -724,10 +711,11 @@ compare_artifacts() {
         report_dlls
     fi
     phase_done "compare"
+    local TC_NOTE=""; [[ "$APP_VERSION" == 2.5.0 ]] || TC_NOTE=" Toolchain versions were confirmed for 2.5.0 only."
     local ctx="${ZIP_NOTE:+${ZIP_NOTE^}.
-}Built tag v${APP_VERSION} (${RESOLVED_COMMIT}) like release.yml job build-specterd-windows, in a Windows Server 2022 VM (${WIN_IMAGE##*@}; the release used windows-2025): SDK ${SDK_VERSION}, Python ${PY_VERSION}, pip 26.3, 7-Zip 26.06, Git Bash, core.autocrlf=true, runner paths, PYTHONHASHSEED ${HASHSEED}, SOURCE_DATE_EPOCH ${SDE}, PyPI as of ${CUTOFF}.
+}Built tag v${APP_VERSION} (${RESOLVED_COMMIT}) like release.yml job build-specterd-windows, in a Windows Server 2022 VM (${WIN_IMAGE##*@}; the release used windows-2025): SDK ${SDK_VERSION}, Python ${PY_VERSION}, pip 26.3.1, 7-Zip 26.06, Git Bash, core.autocrlf=true, runner paths, PYTHONHASHSEED 0, SOURCE_DATE_EPOCH ${SDE} (tag commit), PyPI as of ${CUTOFF}.${TC_NOTE}
 Compared ${ASSET_NAME} byte for byte (official ${OFF_SHA}, rebuilt ${BUILT_SHA}); specterd.exe official ${OFF_EXE_SHA}, rebuilt ${BUILT_EXE_SHA}.
-${DIFF_NOTE:+${DIFF_NOTE}. }${PE_NOTE:+${PE_NOTE}. }${DLL_NOTE:+${DLL_NOTE}. ${DLL_SRC_NOTE}.}"
+${DIFF_NOTE:+${DIFF_NOTE}. }${PE_NOTE:+${PE_NOTE}. }${DLL_NOTE:+${DLL_NOTE}. }${DLL_SRC_NOTE:+${DLL_SRC_NOTE}.}"
     ws_write_yaml "$verdict" "$ctx" "$OFF_SHA"
     return "$rc"
 }
@@ -754,13 +742,13 @@ emit_verification_summary() {
     echo "Build environment:"
     echo "VM image:       ${WIN_IMAGE}"
     echo "golden image:   ${GOLDEN_DIR}"
-    echo "toolchain:      Windows SDK ${SDK_VERSION}, Python ${PY_VERSION} (actions/python-versions), pip 26.3, 7-Zip 26.06, pwsh 7.6.6"
+    echo "toolchain:      Windows SDK ${SDK_VERSION}, Python ${PY_VERSION} (actions/python-versions), pip 26.3.1, 7-Zip 26.06, pwsh 7.6.6"
     echo "SDK/System DLLs: $(sed -n 's/^SW-SDKDLL //p' "${WORK_DIR}/build.log" | head -1)"
-    echo "PyInstaller:    $(grep -m1 -oE 'PyInstaller: [^ ]+, contrib hooks: [^ ]+' "${WORK_DIR}/build.log" || echo 'not logged') (release: 6.11.1, 2026.10)"
+    echo "PyInstaller:    $(grep -m1 -oE 'PyInstaller: [^ ]+, contrib hooks: [^ ]+' "${WORK_DIR}/build.log" || echo 'not logged') (release: 6.11.1, 2026.11)"
     echo "Platform:       $(grep -m1 -oE 'Platform: [^ ]+' "${WORK_DIR}/build.log" || echo 'not logged') (release: Windows-10-10.0.26100-SP0)"
     echo "Bundled prebuilt binaries (C11):"; sed -n 's/^SW-PREBUILT /  /p' "${WORK_DIR}/build.log"
     grep -q "^SW-PREBUILT ${LIBUSB_SHA} " "${WORK_DIR}/build.log" || echo "[WARNING] libusb-1.0.dll is not libusb 1.0.23's release DLL (${LIBUSB_SHA})"
-    [[ "$APP_VERSION" == 2.4.0 ]] || echo "[WARNING] Toolchain versions were confirmed for 2.4.0 only; check them against this release's CI run"
+    [[ "$APP_VERSION" == 2.5.0 ]] || echo "[WARNING] Toolchain versions were confirmed for 2.5.0 only; check them against this release's CI run"
     echo ""
     echo "Elapsed time per phase:"
     printf '%s' "$PHASE_TIMES"
@@ -768,7 +756,7 @@ emit_verification_summary() {
     echo "Limitations:"
     echo "- Release built on Server 2025, this VM is Server 2022: DLLs from C:\\Windows differ (build.log SW-DLLSRC)."
     echo "- The SDK bootstrapper is pinned; its installer checks the payloads' Microsoft signatures."
-    echo "- PyPI packages outside requirements.txt (virtualenv, build, PyInstaller, deps) resolve by date, not hash."
+    echo "- PyPI packages outside requirements.txt (virtualenv, build, PyInstaller, deps) resolve by date (the zip's upload time), not hash."
     echo "- Not rebuilt (C11): tor.exe in tor-win64-*.tar.xz (dev-built 0.4.8.0-alpha-dev), embit's libsecp256k1 DLL."
     echo ""
 }
