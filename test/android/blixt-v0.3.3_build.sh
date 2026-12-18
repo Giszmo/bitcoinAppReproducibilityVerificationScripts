@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
-# blixt-v0.3.2_build.sh - Blixt Wallet (com.blixtwallet) Android reproducible build verification
-# Version:          v0.3.2
+# blixt-v0.3.3_build.sh - Blixt Wallet (com.blixtwallet) Android reproducible build verification
+# Version:          v0.3.3
 # Last modified by: Claude Opus 5.5 for Danny Garcia
-# Last modified on: 2026-12-17
+# Last modified on: 2026-12-18
 # Organization:     WalletScrutiny.com
 # App ID:           com.blixtwallet
 # Project:          https://github.com/smolcars/blixt-wallet
 # Disclaimer: provided as-is, without warranty. Review before running. This is not a security audit.
 # Steps: read the official APK(s); clone tag v<version>, check versionName/Code. The developer builds on Windows
-#   (C:/Users/CocoT1 paths in the official .so files), so we build in a Windows Server 2022 VM (golden image
-#   overlay), WSL 1 for Hermes, at those paths: liblnd.so from the lnd commit its build info names (C11), then the app
-#   (bundle... for a Play split set, assemble... for the GitHub APK). Compare every ZIP entry. ws-rb-core (#1023);
-#   build-lock (#1000).
-# Needs: podman (or docker), read/write /dev/kvm, the golden image and VM key (WS_WINDOWS_GOLDEN, WS_WINDOWS_KEY).
+#   (C:/Users/CocoT1 in the official .so files): a Windows Server 2022 VM (golden overlay), WSL 1 for Hermes, those
+#   paths. liblnd.so from the lnd commit its build info names (C11), then the app. Compare every ZIP entry.
+#   ws-rb-core (#1023); build-lock (#1000).
+# Needs: podman/docker, rw /dev/kvm, golden image and VM key (WS_WINDOWS_GOLDEN, WS_WINDOWS_KEY).
 # Changelog: script-notes/android/com.blixtwallet/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
 
-SCRIPT_NAME="blixt-v0.3.2_build.sh"
-SCRIPT_VERSION="v0.3.2"
+SCRIPT_NAME="blixt-v0.3.3_build.sh"
+SCRIPT_VERSION="v0.3.3"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -83,7 +82,7 @@ REPO="smolcars/blixt-wallet"
 LND_FORK="https://github.com/hsjoberg/lnd.git"
 LND_UPSTREAM="https://github.com/lightningnetwork/lnd.git"
 WS_IMG="docker.io/walletscrutiny/android@sha256:eabd60543f19831feef6db22e9a1ada0ef469eef723119f1c96bd836198614c3"
-# Linux tools and the base of lnd's proto image (golang:1.25.3-bookworm).
+# Linux tools; base of lnd's proto image (golang:1.25.3-bookworm).
 GO_IMG="docker.io/library/golang@sha256:4f43b271f9673eb7bd0cb3a49cc17b08d8d6ee110277e26dbacc93c43a5a7793"
 # WSL 1 root filesystem: exported from this image.
 DEB_IMG="docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
@@ -91,16 +90,15 @@ WIN_IMAGE="docker.io/dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b
 GOLDEN_DIR="${WS_WINDOWS_GOLDEN:-/var/lib/walletscrutiny-windows/golden-2022}"
 VM_KEY="${WS_WINDOWS_KEY:-/var/lib/walletscrutiny-windows/vm-key/ws-windows-vm}"
 VM_RAM="${WS_WINDOWS_RAM:-24G}" VM_CPUS="${WS_WINDOWS_CPUS:-8}"
-# Windows tools. Go as the official liblnd.so names; bun newest at release; Node and JDK unknown.
+# Windows tools: Go as liblnd.so names; newest bun; JDK 17 (the official dex has javac 17 switch maps).
 DL=(
 "go|https://go.dev/dl/go1.25.3.windows-amd64.zip|bc249a599c6fe9d0d4093c363856f6c6320dbbe05e5d5d8818b711fb4a14fc23"
 "node|https://nodejs.org/dist/v22.22.0/node-v22.22.0-win-x64.zip|c97fa376d2becdc8863fcd3ca2dd9a83a9f3468ee7ccf7a6d076ec66a645c77a"
 "bun|https://github.com/oven-sh/bun/releases/download/bun-v1.3.9/bun-windows-x64.zip|f4c1cf3549f6af986dc6535c40b4785ff1a7e7805e59637ec450fc11adb0c874"
-"jdk21|https://cdn.azul.com/zulu/bin/zulu21.48.15-ca-jdk21.0.10-win_x64.zip|865f0eef96c277d178322c22e801da325c9f6c90a073a513e0889f162d81d268"
 "jdk17|https://cdn.azul.com/zulu/bin/zulu17.68.203-ca-jdk17.0.20.1-win_x64.zip|552a335d5342c800fd03b45a23bb1136f5aa5562193542ece506d8c44b0c60d9"
 "ct|https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip|4d6931209eebb1bfb7c7e8b240a6a3cb3ab24479ea294f3539429574b1eec862")
 GO_VERSION="go1.25.3"
-# breez/lspd is gone: its go.mod from a fork, same commit, via a file proxy.
+# breez/lspd is gone: its go.mod from a fork (same commit), file proxy.
 LM="proxy/github.com/breez/lspd/@v/v0.0.0-20210211151315-ece77f65e116.mod"
 APKTOOL_URL="https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar"
 APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
@@ -168,7 +166,7 @@ fetch() {  # fetch URL OUT [SHA256]: no verdict on failure or mismatch
   [[ -z "${3:-}" ]] || { got="$(ws_sha256 "$2")"; [[ "$got" == "$3" ]] || { rm -f "$2"; nov "sha256 mismatch for $1: expected $3, got $got"; }; }
 }
 bg_wait() { local rc=0; "$@" & BG_PID=$!; wait "$BG_PID" || rc=$?; BG_PID=""; return $rc; }
-# At exit (WS_KEEP=1 keeps all): this run's containers, vm/, p/, gradle/, vmin/; not logs or results.
+# At exit (WS_KEEP=1 keeps all): containers, vm/, p/, gradle/, vmin/; not logs or results.
 ws_cleanup_hook() {
   local x
   [[ -z "$BG_PID" ]] || { kill "$BG_PID"; wait "$BG_PID"; } 2>/dev/null || true
@@ -177,7 +175,7 @@ ws_cleanup_hook() {
   big_rm || { ws_hand_back; big_rm; } || ws_warn "Could not remove ${W}/vm, p, gradle, vmin."
 }
 big_rm() { chmod -R u+w -- "${W}/p" "${W}/gradle" 2>/dev/null; rm -rf -- "${W}/vm" "${W}/p" "${W}/gradle" "${W}/vmin" 2>/dev/null; [[ ! -e "${W}/vm" && ! -e "${W}/p" ]]; }
-# logged LOG CMD...: to terminal and LOG (subshell: functions work); its exit code, 90 if LOG not written.
+# logged LOG CMD...: to terminal and LOG (subshell); its exit code, 90 if LOG not written.
 logged() {
   local l="$1" rc=0; shift
   ( trap - ERR; "$@" 2>&1 | tee "$l"; s=("${PIPESTATUS[@]}"); [[ ${s[1]} == 0 ]] || exit 90; exit "${s[0]}" ) & BG_PID=$!
@@ -221,7 +219,7 @@ if [[ -z "$BINARY" ]]; then
   fetch "https://github.com/${REPO}/releases/download/v${VERSION}/${a}" "${W}/official/${a}" "$want"
   GIVEN=("${W}/official/${a}") HASHES=("$want")
 fi
-# Every given file by content (D2): no split attribute = base; splits share its versionCode and signer.
+# Every given file by content (D2): no split attribute = base; splits share its versionCode, signer.
 declare -A SPLIT_OF=()
 base="" base_abi=""
 for f in "${GIVEN[@]}"; do
@@ -359,7 +357,7 @@ EOF
 rel=(); for f in "${OFFICIAL[@]}"; do rel+=("official/${f##*/}"); done
 tools --entrypoint python3 "$TOOLS_IMG" ws.py lnd "${rel[@]}" || nov "Could not read the official APK(s)."
 [[ -s "${W}/official-liblnd.so" ]] || nov "No lib/arm64-v8a/liblnd.so in the official APK(s): give the GitHub APK or a split set with its arm64-v8a split."
-# lnd commit, Go version, ldflags: from the official liblnd.so's build info (not in Blixt's source).
+# lnd commit, Go version, ldflags: from the official liblnd.so's build info.
 tools --entrypoint go "$TOOLS_IMG" version -m official-liblnd.so > "${W}/official-liblnd.buildinfo" || nov "go version -m could not read official-liblnd.so."
 bi() { sed -n "s/^[[:space:]]*build[[:space:]]*$1=//p" "${W}/official-liblnd.buildinfo" | head -n1; }
 LNDC="$(bi vcs.revision)" gov="$(head -n1 "${W}/official-liblnd.buildinfo" | awk '{print $2}')"
@@ -374,19 +372,19 @@ COMMIT="$WS_COMMIT" TAG_TYPE="$WS_TAG_TYPE"
 g="${W}/p/blixt-wallet/android/app/build.gradle"
 grep -qE "^ +versionCode ${VCODE}\$" "$g" && grep -qE "^ +versionName \"${VERSION}\"\$" "$g" \
   || nov "android/app/build.gradle at ${TAG} is not versionName ${VERSION}, versionCode ${VCODE}."
-# Upstream lnd with its tags (git describe) plus the fork commit; LF endings, as in the official .so.
+# Upstream lnd, tags (git describe), plus the fork commit; LF endings as in the official .so.
 logged "${W}/clone-lnd.log" tools --entrypoint sh "$TOOLS_IMG" -c '
   set -e; cd p; git clone --quiet --no-checkout "$1" lnd_use-this-one; cd lnd_use-this-one
   git fetch --quiet "$2" "$3"; git -c advice.detachedHead=false checkout --quiet "$3"
   sed -n "s/^distributionUrl=.*gradle-\([0-9.]*\)-bin\.zip$/\1/p" ../blixt-wallet/android/gradle/wrapper/gradle-wrapper.properties > /w/gradle-version.txt
   sha256sum ../blixt-wallet/android/gradle/wrapper/gradle-wrapper.jar | cut -d" " -f1 > /w/wrapper-sha.txt' sh "$LND_UPSTREAM" "$LND_FORK" "$LNDC" \
   || nov "lnd clone failed (see ${W}/clone-lnd.log)."
-# C11: the committed gradle-wrapper.jar is a build tool; Gradle publishes its sha256 per version.
+# C11: the committed gradle-wrapper.jar is a build tool; Gradle publishes its sha256.
 gv="$(cat "${W}/gradle-version.txt")"; [[ "$gv" =~ ^[0-9.]+$ ]] || nov "Could not read the Gradle version."
 fetch "https://services.gradle.org/distributions/gradle-${gv}-wrapper.jar.sha256" "${W}/wrapper.sha256"
 [[ "$(tr -d ' \n' < "${W}/wrapper.sha256")" == "$(cat "${W}/wrapper-sha.txt")" ]] || nov "gradle-wrapper.jar is not Gradle ${gv}'s published wrapper: not running it."
 ws_ok "gradle-wrapper.jar matches Gradle ${gv}'s published sha256."
-# bun.lock names the folder it expects turbo-lnd's GitHub tarball in; see the app step.
+# bun.lock names the folder for turbo-lnd's GitHub tarball; see the app step.
 TURBO="$(grep -oE '"[a-z0-9]+-react-native-turbo-lnd-[0-9a-f]{7}"\]' "${W}/p/blixt-wallet/bun.lock" | head -n1 | tr -d '"]')"
 [[ -n "$TURBO" ]] || nov "bun.lock names no react-native-turbo-lnd GitHub folder."
 
@@ -411,6 +409,7 @@ ws_section "WINDOWS TOOLS AND WSL ROOT FILESYSTEM"
 for d in "${DL[@]}"; do IFS='|' read -r nm u h <<< "$d"; fetch "$u" "${W}/vmin/${nm}.zip" "$h"; done
 mkdir -p "${W}/vmin/${LM%/*}"
 fetch https://raw.githubusercontent.com/JssDWt/lspd/ece77f65e1160fd687ee11a620cb171aebd317e4/go.mod "${W}/vmin/$LM" e033f92092b20de9d0b8ec1809596a7f9fd6472684be7eacb9638f2195155dae
+fetch "https://raw.githubusercontent.com/${REPO}/c35c09fd43c7a9872212fd2b440056eb219fccdc/proto/lightning.proto" "${W}/vmin/lightning.proto" b615c0dbb0c8510cbfa8d26494e7fd2af24efc4ebc9d61cf6a691a0792594b98
 x="blixt-${WS_RUN_ID}-rootfs"; ws_track_container "$x"
 ws_ctr create --name "$x" --platform "$PLATFORM" "$DEB_IMG" >/dev/null && ws_ctr export -o "${W}/vmin/rootfs.tar" "$x" \
   && ws_ctr rm "$x" >/dev/null || nov "Could not export the WSL root filesystem from ${DEB_IMG}."
@@ -419,8 +418,8 @@ param([string]$P, [string]$T = 'x', [string]$A = 'x')
 $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
 $U = 'C:\Users\CocoT1'; $S = "$U\AppData\Local\Android\Sdk"; $W = 'C:\ws'; $B = "$U\Projects\blixt-wallet"; $L = "$U\Projects\lnd_use-this-one"
 $env:ANDROID_HOME = $S; $env:ANDROID_SDK_ROOT = $S; $env:GRADLE_USER_HOME = "$U\.gradle"; $env:GOPATH = "$U\go"; $env:GOTOOLCHAIN = 'local'
-$env:JAVA_HOME = "$W\jdk21"; $env:BUN_INSTALL_CACHE_DIR = "$U\.bun\install\cache"
-$env:Path = "$W\jdk21\bin;$W\node;$W\bun;C:\Program Files\Go\bin;C:\Program Files\Git\cmd;$env:Path"
+$env:JAVA_HOME = "$W\jdk17"; $env:BUN_INSTALL_CACHE_DIR = "$U\.bun\install\cache"
+$env:Path = "$W\jdk17\bin;$W\node;$W\bun;C:\Program Files\Go\bin;C:\Program Files\Git\cmd;$env:Path"
 trap { "ERROR: $_"; exit 59 }
 function X {  # X CODE CMD ARGS: no declared parameters, so no argument of CMD can bind to one;
   # @(): else a lone argument is a string, and @r splats its letters.
@@ -434,13 +433,13 @@ switch ($P) {
   }
   'setup' {
     X 51 wsl --set-default-version 1; X 51 wsl --import deb "$W\wsl" "$W\rootfs.tar"; X 51 wsl /bin/true; X 51 wsl wslpath -u 'C:\'
-    $to = @{ go = 'C:\Program Files\Go'; node = "$W\node"; bun = "$W\bun"; jdk21 = "$W\jdk21"; jdk17 = "$W\jdk17"; ct = "$S\cmdline-tools\latest" }
+    $to = @{ go = 'C:\Program Files\Go'; node = "$W\node"; bun = "$W\bun"; jdk17 = "$W\jdk17"; ct = "$S\cmdline-tools\latest" }
     foreach ($z in $to.Keys) {
       New-Item -ItemType Directory -Force "$W\x$z", (Split-Path $to[$z]) -ErrorAction Stop | Out-Null; X 51 tar -xf "$W\$z.zip" -C "$W\x$z"
       Move-Item (Get-ChildItem "$W\x$z")[0].FullName $to[$z] -ErrorAction Stop
     }
     ("y`n" * 40) | & "$S\cmdline-tools\latest\bin\sdkmanager.bat" --licenses | Out-Null
-    # NDK 27: nitro-tor's ndkVersion. sdkmanager checks Google's SHA-1 (r27 zip 0ea2756e6815356831bda3af358cce4cdb6a981e).
+    # NDK 27 for nitro-tor. sdkmanager checks Google's SHA-1 (r27 zip 0ea2756e6815356831bda3af358cce4cdb6a981e).
     X 51 "$S\cmdline-tools\latest\bin\sdkmanager.bat" platform-tools build-tools`;36.0.0 platforms`;android-36 ndk`;28.2.13676358 ndk`;27.0.12077973 cmake`;3.22.1
     X 51 git config --global safe.directory '*'; X 51 git config --global core.autocrlf false; X 51 git config --global core.longpaths true
     "go: $(go version); node $(node --version); bun $(bun --version); $(cmd /c 'java -version 2>&1' | Select-Object -First 1)"
@@ -456,7 +455,7 @@ switch ($P) {
   }
   'app' {
     Set-Location $B; X 31 bun install --frozen-lockfile
-    # The repo moved hsjoberg -> smolcars: bun caches the new owner, bun.lock wants $T, bun skips it silently.
+    # Repo moved hsjoberg -> smolcars: bun caches the new owner, bun.lock wants $T; bun skips it silently.
     if (!(Test-Path node_modules\react-native-turbo-lnd\package.json)) {
       $c = Get-ChildItem $env:BUN_INSTALL_CACHE_DIR -Directory | Where-Object Name -like "@GH@*-react-native-turbo-lnd-$($T.Substring($T.Length - 7))@@@1" | Select-Object -First 1
       if (!$c) { "no turbo-lnd tarball in the bun cache"; exit 34 }
@@ -466,15 +465,18 @@ switch ($P) {
     X 31 git diff --quiet package.json bun.lock
     New-Item -ItemType Directory -Force android\app\src\main\jniLibs\arm64-v8a -ErrorAction Stop | Out-Null
     Copy-Item "$L\build\android\arm64-v8a\liblnd.so" android\app\src\main\jniLibs\arm64-v8a\ -ErrorAction Stop
-    # proto/lightning.js (gitignored): gen-proto until ad3ba2b, name order, plus -p proto for its imports.
+    # lightning.js (gitignored), as in the official bundle: gen-proto (to ad3ba2b), cli 1.1.3, proto before 4d61ce9.
+    X 35 npm install --prefix "$W\pb" --no-save --before=2025-01-20 protobufjs-cli@1.1.3 protobufjs@7.2.5
+    Copy-Item "$W\lightning.proto" proto\ -ErrorAction Stop
     $f = @(@(Get-ChildItem proto -Filter *.proto -File) + @(Get-ChildItem proto -Directory | ForEach-Object { Get-ChildItem $_.FullName -Filter *.proto -File }) |
       ForEach-Object { $_.FullName.Substring($B.Length + 1).Replace('\', '/') })
-    X 35 node node_modules\protobufjs-cli\bin\pbjs -t static-module -w es6 --force-long -p proto -o proto/lightning.js @f
-    X 35 node node_modules\protobufjs-cli\bin\pbts -o proto/lightning.d.ts proto/lightning.js
+    X 35 node "$W\pb\node_modules\protobufjs-cli\bin\pbjs" -t static-module -w es6 --force-long -p proto -o proto/lightning.js @f
+    X 35 node "$W\pb\node_modules\protobufjs-cli\bin\pbts" -o proto/lightning.d.ts proto/lightning.js
+    X 35 git checkout proto/lightning.proto; "PBJS $((Get-FileHash proto\lightning.js).Hash)"
     "NITRO $((Get-FileHash node_modules\react-native-nitro-tor\android\src\main\jni\libs\arm64-v8a\libreactnativenitrotor-prebuilt.a).Hash)"
-    # npx rejects package.json's overrides: autolinking runs rnc-cli with node.
+    # npx rejects the overrides: autolinking runs rnc-cli with node.
     Set-Content "$W\npx.cmd" '@node node_modules\@react-native-community\cli\build\bin.js %2 %3'; $env:Path = "$W;$env:Path"
-    Set-Location android; X 33 .\gradlew.bat $A --no-daemon --stacktrace "-Porg.gradle.java.installations.paths=$W\jdk17"
+    Set-Location android; X 33 .\gradlew.bat $A --no-daemon --stacktrace
     Get-ChildItem app\build\outputs -Recurse -Include *.apk, *.aab | Copy-Item -Destination "$W\out\" -ErrorAction Stop
     Get-ChildItem "$W\out" | ForEach-Object { "OUT $($_.Name)" }
   }
@@ -482,7 +484,7 @@ switch ($P) {
 PS1
 
 ws_section "WINDOWS VM (dockur, overlay of ${GOLDEN_DIR}; RAM ${VM_RAM}, ${VM_CPUS} cores)"
-# ssh/scp from the tools image; VM on 127.0.0.1, per run: host key not pinned.
+# ssh/scp from the tools image; VM on 127.0.0.1, per run: no host key pin.
 SSH_OPTS=(-i /k -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -o ConnectTimeout=15)
 vm_ssh() { ws_ctr run --rm -i --network host -v "${W}/vm/key:/k:ro" --entrypoint ssh "$TOOLS_IMG" "${SSH_OPTS[@]}" -p "$VM_PORT" Docker@127.0.0.1 "$@"; }
 vm_ps() { vm_ssh "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\ws\\bl.ps1 $*" < /dev/null; }
@@ -510,15 +512,15 @@ for s in storage/data.qcow2:/golden storage2/data2.qcow2:/golden2; do  # copy-on
     -v "${W}/vm:/vm" "$WIN_IMAGE" create -q -f qcow2 -F qcow2 -b "${s#*:}/${d##*/}" "/vm/${d}" || nov "Could not create the overlay for ${d}."
 done
 ws_track_container "$VM_NAME"
-ws_ctr run -d --name "$VM_NAME" "${KEEP[@]}" -e VERSION=2022 -e RAM_SIZE="$VM_RAM" -e CPU_CORES="$VM_CPUS" -e DISK_SIZE=64G -e DISK2_SIZE=32G -e DISK_FMT=qcow2 \
+ws_ctr run -d --name "$VM_NAME" "${KEEP[@]}" -e VERSION=2022 -e RAM_SIZE="$VM_RAM" -e CPU_CORES="$VM_CPUS" -e DISK_SIZE=64G -e DISK2_SIZE=32G -e DISK_FMT=qcow2 -e VM_NET_IP=192.168.1.120 \
   -v "${W}/vm/storage:/storage" -v "${W}/vm/storage2:/storage2" -v "${GOLDEN_DIR}/storage:/golden:ro" -v "${GOLDEN_DIR}/storage2:/golden2:ro" \
   -p 127.0.0.1::22 --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN --stop-timeout 120 "$WIN_IMAGE" > /dev/null || nov "Could not start the VM container."
 VM_PORT="$(ws_ctr port "$VM_NAME" 22/tcp | head -n1)"; VM_PORT="${VM_PORT##*:}"
 [[ "$VM_PORT" =~ ^[0-9]+$ ]] || nov "Could not read the VM's SSH port."
 vm_wait boot; ws_ok "Windows is up (SSH on 127.0.0.1:${VM_PORT})."
 d="${LM%/*}"; vm_ssh "mkdir C:\\ws C:\\Users\\CocoT1\\Projects C:\\ws\\${d//\//\\}" < /dev/null > /dev/null || nov "Could not create C:\\ws in the VM."
-for f in bl.ps1 rootfs.tar go.zip node.zip bun.zip jdk21.zip jdk17.zip ct.zip "$LM"; do vm_put "$f"; done
-# WSL 1 and long paths: the feature, one reboot, then the pinned Debian root filesystem (WSL 2 needs a newer Windows).
+for f in bl.ps1 rootfs.tar go.zip node.zip bun.zip jdk17.zip lightning.proto ct.zip "$LM"; do vm_put "$f"; done
+# WSL 1, long paths: feature, reboot, pinned Debian rootfs (WSL 2 needs a newer Windows).
 logged "${W}/vm-wsl.log" vm_ps -P wsl || nov "Could not enable WSL in the VM (see ${W}/vm-wsl.log)."
 vm_ssh "shutdown /r /t 0" < /dev/null > /dev/null 2>&1 || true
 for i in $(seq 1 60); do
@@ -543,15 +545,16 @@ ws_info "C11: ${LIBLND_NOTE}"
 ws_diff_preview "${W}/cmp/liblnd-buildinfo.diff"
 
 [[ "$MODE" == play ]] && TASK=bundleChainmainnetNormalRelease || TASK=assembleChainmainnetNormalRelease
-ws_section "BUILD (${TASK}, Gradle ${gv} on Zulu JDK 21.0.10, toolchain JDK 17.0.20.1, Node 22.22.0, bun 1.3.9)"
+ws_section "BUILD (${TASK}, Gradle ${gv} on Zulu JDK 17.0.20.1, Node 22.22.0, bun 1.3.9)"
 rc=0; logged "${W}/build.log" vm_ps -P app -T "$TURBO" -A "$TASK" || rc=$?
+PBJS="$(sed -n 's/^PBJS \([0-9A-F]\{64\}\).*/\1/p' "${W}/build.log" | tr 'A-F' 'a-f')"
 NITRO="$(sed -n 's/^NITRO \([0-9A-F]\{64\}\).*/\1/p' "${W}/build.log" | tr 'A-F' 'a-f')"
 grep -q '^turbo-lnd: bun cache' "${W}/build.log" && TURBO_NOTE=" turbo-lnd: bun cached it as smolcars-, bun.lock expects ${TURBO}; linked under that name, same bytes." || TURBO_NOTE=""
 ftbfs_note=""
 if [[ "$rc" -ne 0 ]]; then
   [[ "$rc" -ne 90 && "$rc" -lt 128 ]] || nov "Build exited ${rc} (log not written, killed or stopped); no verdict."
   kind="$(ws_gradle_failure_kind "${W}/build.log")"
-  # ftbfs only from Gradle (exit 33), never bun (31), turbo-lnd (34), pbjs (35), setup (59) or the VM.
+  # ftbfs only from Gradle (33); never bun (31), turbo-lnd (34), pbjs (35), setup (59), VM.
   [[ "$kind" == source && "$rc" -eq 33 ]] || nov "Build failed (exit ${rc}, ${kind}); not a source error in the Gradle step, no verdict. Log: ${W}/build.log"
   ws_error "The build reports a source error at ${COMMIT}."
   ftbfs_note="Blixt ${VERSION} (${SRC}): ${TASK} failed at tag ${TAG}, commit ${COMMIT}, with a compiler or bundler error. Log: build.log"
@@ -608,7 +611,7 @@ if [[ "$MODE" == github ]]; then
   echo "official/${OFFICIAL[0]##*/}|built/${OUT}" > "${W}/cmp/pairs.txt"
 else
   ws_section "RENDER (bundletool: every split the given set holds)"
-  # Device spec: arm64-v8a, the set's languages, one run per density (xxhdpi if none), the base's minSdk.
+  # Device spec: arm64-v8a, the set's languages, a run per density (xxhdpi if none), base minSdk.
   langs="" dpis=""
   for f in "${OFFICIAL[@]:1}"; do
     c="${SPLIT_OF[$f]}"
@@ -650,7 +653,7 @@ while IFS='|' read -r lab nc oh bh; do
 done <<< "$summary"
 [[ "${#LABELS[@]}" -eq "$n" ]] || nov "Comparison returned ${#LABELS[@]} result(s) for ${n} APKs."
 ws_diff_preview "${W}/cmp/counted.txt"
-# D6: a resources.arsc that differs is shown decoded (apktool), line by line.
+# D6: a differing resources.arsc is shown decoded (apktool), line by line.
 for o in "${W}"/cmp/dec/*_o; do
   [[ -d "$o/res" && -d "${o%_o}_b/res" ]] && diff -r "$o/res" "${o%_o}_b/res" | grep -E '^[<>]' | sed -E "s/^< +/official /; s/^> +/built /; s|^|${o##*/}: |" >> "${W}/cmp/res-diff.txt" || true
 done
@@ -665,11 +668,11 @@ n_acc="$(wc -l < "${W}/cmp/accepted.txt" || true)"
 results "$verdict"
 [[ "$MODE" == play ]] && how="${TASK}, every given split rendered with bundletool 1.18.3 and paired by its split attribute" || how="${TASK}, ${OUT}"
 ws_write_yaml "$verdict" "Blixt Wallet ${VERSION} (${VCODE}) ${SRC} vs tag ${TAG} (${TAG_TYPE}), commit ${COMMIT}.${GH_NOTE:+ ${GH_NOTE}}
-Build: Windows Server 2022 VM at the developer's paths (C:/Users/CocoT1/..., as the official .so files record), Hermes via android/hermesc.cmd in WSL 1 (Debian 12): bun 1.3.9 install --frozen-lockfile, ${how}; Gradle on Zulu JDK 21.0.10, JDK 17.0.20.1 as toolchain, Node 22.22.0 (the developer's bun, Node and JDK versions are not known). Autolinking: rnc-cli via node (npx rejects the overrides).${TURBO_NOTE}
+Build: Windows Server 2022 VM at the developer's paths (C:/Users/CocoT1/..., per the official .so files), Hermes via android/hermesc.cmd in WSL 1 (Debian 12): bun 1.3.9 install --frozen-lockfile, ${how}; Gradle on Zulu JDK 17.0.20.1, Node 22.22.0 (the developer's bun and Node: unknown). Autolinking: rnc-cli via node (npx rejects the overrides).${TURBO_NOTE}
 liblnd.so (C11): rebuilt in the VM from lnd ${LNDC} (named in its build info; upstream tags plus hsjoberg/lnd), android-cgo recipe, Go ${GO_VERSION} at C:/Program Files/Go, GOPATH C:/Users/CocoT1/go, NDK 28.2.13676358 API 35; Go bindings from lnd's proto image. Ours: ${LND_DESC}, ${LND_DIRTY} changed or new path(s); official: ${OFF_LDF##*=}. ${LIBLND_NOTE}
 Not rebuilt (C11 rollout): libreactnativenitrotor-prebuilt.a from react-native-nitro-tor 0.5.2 (smolcars, npm; sha256 ${NITRO:-unknown}), linked into libcxx-react-native-nitro-tor.so.
-github.com/breez/lspd is gone from GitHub and proxy.golang.org: lnd needs its go.mod at ece77f65e116 (via djkazic/breez v0.0.8), from the same commit in JssDWt/lspd (pinned, as go.sum) via a file proxy.
-Not in git: proto/lightning.js and .d.ts, the developer's gen-proto (package.json until ad3ba2b) plus -p proto, which its imports need; protobufjs-cli 2.0.0 from bun.lock. The file order changes it: a possible cause if the JS bundle differs. Release signing: the repo's debug.keystore (signature only).
+github.com/breez/lspd is gone from GitHub and proxy.golang.org: lnd needs its go.mod at ece77f65e116 (via djkazic/breez v0.0.8), served from the same commit in JssDWt/lspd (pinned).
+proto/lightning.js (not in git): gen-proto, protobufjs-cli 1.1.3, lightning.proto at c35c09f (the official bundle's 380 types); sha256 ${PBJS:-unknown} (expected 43ac25f4e993a5b9116f71eec9e621c911812cd944e65c5171019e4d475befb7). Release signing: the repo's debug.keystore (signature only).
 Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(cut -d' ' -f2- "${W}/cmp/counted.txt" | head -n5 | paste -sd';' -)")$([[ -s "${W}/cmp/res-diff.txt" ]] && echo ". Decoded resources: $(head -n4 "${W}/cmp/res-diff.txt" | sed 's/^[^:]*: //' | paste -sd' ' -)"). Accepted (WS #574): ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match)." "${HASHES[@]}"
 [[ "$verdict" == reproducible ]] && exit 0
 exit 1
