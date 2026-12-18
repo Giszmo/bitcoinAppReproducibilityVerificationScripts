@@ -10,8 +10,8 @@
 # Steps: read the official APK(s); clone tag v<version>, check versionName/Code. The developer builds on Windows
 #   (C:/Users/CocoT1 paths in the official .so files), so we build in a Windows Server 2022 VM (golden image
 #   overlay), WSL 1 for Hermes, at those paths: liblnd.so from the lnd commit its build info names (C11), then the app
-#   (bundle... for a Play split set, assemble... for the GitHub APK); proto/lightning.js by the developer's
-#   gen-proto (ad3ba2b) plus -p proto. Compare every ZIP entry. ws-rb-core (#1023); build-lock (#1000).
+#   (bundle... for a Play split set, assemble... for the GitHub APK). Compare every ZIP entry. ws-rb-core (#1023);
+#   build-lock (#1000).
 # Needs: podman (or docker), read/write /dev/kvm, the golden image and VM key (WS_WINDOWS_GOLDEN, WS_WINDOWS_KEY).
 # Changelog: script-notes/android/com.blixtwallet/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
@@ -91,7 +91,7 @@ WIN_IMAGE="docker.io/dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b
 GOLDEN_DIR="${WS_WINDOWS_GOLDEN:-/var/lib/walletscrutiny-windows/golden-2022}"
 VM_KEY="${WS_WINDOWS_KEY:-/var/lib/walletscrutiny-windows/vm-key/ws-windows-vm}"
 VM_RAM="${WS_WINDOWS_RAM:-24G}" VM_CPUS="${WS_WINDOWS_CPUS:-8}"
-# Windows tools. Go as the official liblnd.so names; bun newest at release; the developer's Node and JDK are not known.
+# Windows tools. Go as the official liblnd.so names; bun newest at release; Node and JDK unknown.
 DL=(
 "go|https://go.dev/dl/go1.25.3.windows-amd64.zip|bc249a599c6fe9d0d4093c363856f6c6320dbbe05e5d5d8818b711fb4a14fc23"
 "node|https://nodejs.org/dist/v22.22.0/node-v22.22.0-win-x64.zip|c97fa376d2becdc8863fcd3ca2dd9a83a9f3468ee7ccf7a6d076ec66a645c77a"
@@ -168,7 +168,7 @@ fetch() {  # fetch URL OUT [SHA256]: no verdict on failure or mismatch
   [[ -z "${3:-}" ]] || { got="$(ws_sha256 "$2")"; [[ "$got" == "$3" ]] || { rm -f "$2"; nov "sha256 mismatch for $1: expected $3, got $got"; }; }
 }
 bg_wait() { local rc=0; "$@" & BG_PID=$!; wait "$BG_PID" || rc=$?; BG_PID=""; return $rc; }
-# At exit (WS_KEEP=1 keeps all): this run's containers, vm/, p/, gradle/, vmin/. Logs and results stay.
+# At exit (WS_KEEP=1 keeps all): this run's containers, vm/, p/, gradle/, vmin/; not logs or results.
 ws_cleanup_hook() {
   local x
   [[ -z "$BG_PID" ]] || { kill "$BG_PID"; wait "$BG_PID"; } 2>/dev/null || true
@@ -177,7 +177,7 @@ ws_cleanup_hook() {
   big_rm || { ws_hand_back; big_rm; } || ws_warn "Could not remove ${W}/vm, p, gradle, vmin."
 }
 big_rm() { chmod -R u+w -- "${W}/p" "${W}/gradle" 2>/dev/null; rm -rf -- "${W}/vm" "${W}/p" "${W}/gradle" "${W}/vmin" 2>/dev/null; [[ ! -e "${W}/vm" && ! -e "${W}/p" ]]; }
-# logged LOG CMD...: to the terminal and LOG (subshell: functions work); its exit code, 90 if LOG not written.
+# logged LOG CMD...: to terminal and LOG (subshell: functions work); its exit code, 90 if LOG not written.
 logged() {
   local l="$1" rc=0; shift
   ( trap - ERR; "$@" 2>&1 | tee "$l"; s=("${PIPESTATUS[@]}"); [[ ${s[1]} == 0 ]] || exit 90; exit "${s[0]}" ) & BG_PID=$!
@@ -359,7 +359,7 @@ EOF
 rel=(); for f in "${OFFICIAL[@]}"; do rel+=("official/${f##*/}"); done
 tools --entrypoint python3 "$TOOLS_IMG" ws.py lnd "${rel[@]}" || nov "Could not read the official APK(s)."
 [[ -s "${W}/official-liblnd.so" ]] || nov "No lib/arm64-v8a/liblnd.so in the official APK(s): give the GitHub APK or a split set with its arm64-v8a split."
-# lnd commit, Go version, ldflags: from the official liblnd.so's build info (Blixt's source does not record them).
+# lnd commit, Go version, ldflags: from the official liblnd.so's build info (not in Blixt's source).
 tools --entrypoint go "$TOOLS_IMG" version -m official-liblnd.so > "${W}/official-liblnd.buildinfo" || nov "go version -m could not read official-liblnd.so."
 bi() { sed -n "s/^[[:space:]]*build[[:space:]]*$1=//p" "${W}/official-liblnd.buildinfo" | head -n1; }
 LNDC="$(bi vcs.revision)" gov="$(head -n1 "${W}/official-liblnd.buildinfo" | awk '{print $2}')"
@@ -440,8 +440,7 @@ switch ($P) {
       Move-Item (Get-ChildItem "$W\x$z")[0].FullName $to[$z] -ErrorAction Stop
     }
     ("y`n" * 40) | & "$S\cmdline-tools\latest\bin\sdkmanager.bat" --licenses | Out-Null
-    # NDK 27 is react-native-nitro-tor's ndkVersion; without it Gradle fetches it mid-build. sdkmanager checks the SHA-1 Google
-    # publishes: android-ndk-r27-windows.zip 0ea2756e6815356831bda3af358cce4cdb6a981e (sha256 342ceafd7581ae26a0bd650a5e0bbcd0aa2ee15eadfd7508b3dedeb1372d7596).
+    # NDK 27: nitro-tor's ndkVersion. sdkmanager checks Google's SHA-1 (r27 zip 0ea2756e6815356831bda3af358cce4cdb6a981e).
     X 51 "$S\cmdline-tools\latest\bin\sdkmanager.bat" platform-tools build-tools`;36.0.0 platforms`;android-36 ndk`;28.2.13676358 ndk`;27.0.12077973 cmake`;3.22.1
     X 51 git config --global safe.directory '*'; X 51 git config --global core.autocrlf false; X 51 git config --global core.longpaths true
     "go: $(go version); node $(node --version); bun $(bun --version); $(cmd /c 'java -version 2>&1' | Select-Object -First 1)"
@@ -467,7 +466,7 @@ switch ($P) {
     X 31 git diff --quiet package.json bun.lock
     New-Item -ItemType Directory -Force android\app\src\main\jniLibs\arm64-v8a -ErrorAction Stop | Out-Null
     Copy-Item "$L\build\android\arm64-v8a\liblnd.so" android\app\src\main\jniLibs\arm64-v8a\ -ErrorAction Stop
-    # proto/lightning.js (gitignored): gen-proto until ad3ba2b, name order, plus -p proto for imports of lightning.proto.
+    # proto/lightning.js (gitignored): gen-proto until ad3ba2b, name order, plus -p proto for its imports.
     $f = @(@(Get-ChildItem proto -Filter *.proto -File) + @(Get-ChildItem proto -Directory | ForEach-Object { Get-ChildItem $_.FullName -Filter *.proto -File }) |
       ForEach-Object { $_.FullName.Substring($B.Length + 1).Replace('\', '/') })
     X 35 node node_modules\protobufjs-cli\bin\pbjs -t static-module -w es6 --force-long -p proto -o proto/lightning.js @f
@@ -483,7 +482,7 @@ switch ($P) {
 PS1
 
 ws_section "WINDOWS VM (dockur, overlay of ${GOLDEN_DIR}; RAM ${VM_RAM}, ${VM_CPUS} cores)"
-# ssh/scp from the tools image; the VM listens on 127.0.0.1 and is per-run: host key not pinned.
+# ssh/scp from the tools image; VM on 127.0.0.1, per run: host key not pinned.
 SSH_OPTS=(-i /k -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -o ConnectTimeout=15)
 vm_ssh() { ws_ctr run --rm -i --network host -v "${W}/vm/key:/k:ro" --entrypoint ssh "$TOOLS_IMG" "${SSH_OPTS[@]}" -p "$VM_PORT" Docker@127.0.0.1 "$@"; }
 vm_ps() { vm_ssh "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\ws\\bl.ps1 $*" < /dev/null; }
