@@ -480,7 +480,7 @@ if [[ -n "$ZODL_VER" ]]; then   # before bitcoin-kit takes /home/jitpack/build; 
   Z=~/.m2/repository/com/github/horizontalsystems/zodl-android-wallet-sdk; mkdir -p "$Z"
   cp -r ~/.m2/repository/com/zodl/android/* "$Z/"   # JitPack's coordinates
   sed -i 's/com\.zodl\.android/com.github.horizontalsystems.zodl-android-wallet-sdk/g' "$Z"/*/*/*.{pom,module}
-  cd /; mv /home/jitpack/build /build/deps/zodl-android-wallet-sdk
+  cd /build; mkdir -p deps; mv /home/jitpack/build deps/zodl-android-wallet-sdk
 fi
 
 clone_at_commit "$GH/ton-kit-android.git"                     "$TON_VER"      /build/deps/ton-kit-android
