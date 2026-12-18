@@ -177,7 +177,7 @@ ws_cleanup_hook() {
   big_rm || { ws_hand_back; big_rm; } || ws_warn "Could not remove ${W}/vm, p, gradle, vmin."
 }
 big_rm() { chmod -R u+w -- "${W}/p" "${W}/gradle" 2>/dev/null; rm -rf -- "${W}/vm" "${W}/p" "${W}/gradle" "${W}/vmin" 2>/dev/null; [[ ! -e "${W}/vm" && ! -e "${W}/p" ]]; }
-# logged LOG CMD...: to the terminal and LOG (a subshell, so functions work); its exit code, 90 if LOG not written.
+# logged LOG CMD...: to the terminal and LOG (subshell: functions work); its exit code, 90 if LOG not written.
 logged() {
   local l="$1" rc=0; shift
   ( trap - ERR; "$@" 2>&1 | tee "$l"; s=("${PIPESTATUS[@]}"); [[ ${s[1]} == 0 ]] || exit 90; exit "${s[0]}" ) & BG_PID=$!
@@ -221,7 +221,7 @@ if [[ -z "$BINARY" ]]; then
   fetch "https://github.com/${REPO}/releases/download/v${VERSION}/${a}" "${W}/official/${a}" "$want"
   GIVEN=("${W}/official/${a}") HASHES=("$want")
 fi
-# Every given file by content (D2): the one without a split attribute is the base; splits share its versionCode and signer.
+# Every given file by content (D2): no split attribute = base; splits share its versionCode and signer.
 declare -A SPLIT_OF=()
 base="" base_abi=""
 for f in "${GIVEN[@]}"; do
@@ -374,7 +374,7 @@ COMMIT="$WS_COMMIT" TAG_TYPE="$WS_TAG_TYPE"
 g="${W}/p/blixt-wallet/android/app/build.gradle"
 grep -qE "^ +versionCode ${VCODE}\$" "$g" && grep -qE "^ +versionName \"${VERSION}\"\$" "$g" \
   || nov "android/app/build.gradle at ${TAG} is not versionName ${VERSION}, versionCode ${VCODE}."
-# Upstream lnd with its tags (git describe, Go's pseudo-version) plus the fork commit; LF endings, as in the official .so.
+# Upstream lnd with its tags (git describe) plus the fork commit; LF endings, as in the official .so.
 logged "${W}/clone-lnd.log" tools --entrypoint sh "$TOOLS_IMG" -c '
   set -e; cd p; git clone --quiet --no-checkout "$1" lnd_use-this-one; cd lnd_use-this-one
   git fetch --quiet "$2" "$3"; git -c advice.detachedHead=false checkout --quiet "$3"
@@ -465,13 +465,14 @@ switch ($P) {
     X 31 git diff --quiet package.json bun.lock
     New-Item -ItemType Directory -Force android\app\src\main\jniLibs\arm64-v8a -ErrorAction Stop | Out-Null
     Copy-Item "$L\build\android\arm64-v8a\liblnd.so" android\app\src\main\jniLibs\arm64-v8a\ -ErrorAction Stop
-    # proto/lightning.js is gitignored: gen-proto as it was until ad3ba2b, globs in name order, plus -p proto
-    # (invoices, router and walletkit .proto import "lightning.proto"; without it pbjs stops with ENOENT).
+    # proto/lightning.js (gitignored): gen-proto until ad3ba2b, name order, plus -p proto for imports of lightning.proto.
     $f = @(@(Get-ChildItem proto -Filter *.proto -File) + @(Get-ChildItem proto -Directory | ForEach-Object { Get-ChildItem $_.FullName -Filter *.proto -File }) |
       ForEach-Object { $_.FullName.Substring($B.Length + 1).Replace('\', '/') })
     X 35 node node_modules\protobufjs-cli\bin\pbjs -t static-module -w es6 --force-long -p proto -o proto/lightning.js @f
     X 35 node node_modules\protobufjs-cli\bin\pbts -o proto/lightning.d.ts proto/lightning.js
     "NITRO $((Get-FileHash node_modules\react-native-nitro-tor\android\src\main\jni\libs\arm64-v8a\libreactnativenitrotor-prebuilt.a).Hash)"
+    # npx rejects package.json's overrides: autolinking runs rnc-cli with node.
+    Set-Content "$W\npx.cmd" '@node node_modules\@react-native-community\cli\build\bin.js %2 %3'; $env:Path = "$W;$env:Path"
     Set-Location android; X 33 .\gradlew.bat $A --no-daemon --stacktrace "-Porg.gradle.java.installations.paths=$W\jdk17"
     Get-ChildItem app\build\outputs -Recurse -Include *.apk, *.aab | Copy-Item -Destination "$W\out\" -ErrorAction Stop
     Get-ChildItem "$W\out" | ForEach-Object { "OUT $($_.Name)" }
@@ -663,7 +664,7 @@ n_acc="$(wc -l < "${W}/cmp/accepted.txt" || true)"
 results "$verdict"
 [[ "$MODE" == play ]] && how="${TASK}, every given split rendered with bundletool 1.18.3 and paired by its split attribute" || how="${TASK}, ${OUT}"
 ws_write_yaml "$verdict" "Blixt Wallet ${VERSION} (${VCODE}) ${SRC} vs tag ${TAG} (${TAG_TYPE}), commit ${COMMIT}.${GH_NOTE:+ ${GH_NOTE}}
-Build: Windows Server 2022 VM at the developer's paths (C:/Users/CocoT1/..., as the official .so files record), Hermes via android/hermesc.cmd in WSL 1 (Debian 12): bun 1.3.9 install --frozen-lockfile, ${how}; Gradle on Zulu JDK 21.0.10, JDK 17.0.20.1 as toolchain, Node 22.22.0 (the developer's bun, Node and JDK versions are not known).${TURBO_NOTE}
+Build: Windows Server 2022 VM at the developer's paths (C:/Users/CocoT1/..., as the official .so files record), Hermes via android/hermesc.cmd in WSL 1 (Debian 12): bun 1.3.9 install --frozen-lockfile, ${how}; Gradle on Zulu JDK 21.0.10, JDK 17.0.20.1 as toolchain, Node 22.22.0 (the developer's bun, Node and JDK versions are not known). Autolinking: rnc-cli via node (npx rejects the overrides).${TURBO_NOTE}
 liblnd.so (C11): rebuilt in the VM from lnd ${LNDC} (named in its build info; upstream tags plus hsjoberg/lnd), android-cgo recipe, Go ${GO_VERSION} at C:/Program Files/Go, GOPATH C:/Users/CocoT1/go, NDK 28.2.13676358 API 35; Go bindings from lnd's proto image. Ours: ${LND_DESC}, ${LND_DIRTY} changed or new path(s); official: ${OFF_LDF##*=}. ${LIBLND_NOTE}
 Not rebuilt (C11 rollout): libreactnativenitrotor-prebuilt.a from react-native-nitro-tor 0.5.2 (smolcars, npm; sha256 ${NITRO:-unknown}), linked into libcxx-react-native-nitro-tor.so.
 github.com/breez/lspd is gone from GitHub and proxy.golang.org: lnd needs its go.mod at ece77f65e116 (via djkazic/breez v0.0.8), from the same commit in JssDWt/lspd (pinned, as go.sum) via a file proxy.
