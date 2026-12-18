@@ -15,7 +15,7 @@
 #                github => assembleFdroidRelease), else by the flavor's BuildConfig key in the DEX.
 #                Lone Play base.apk, config split, non-upstream signer (F-Droid store build): exit 2.
 #                zano-kit built, ~290 MB prebuilt .a trusted; thorchain/xrp/near kits built locally.
-#                HS zodl Zcash SDK fork (wallet >= 0.53.4) built from source: Rust, JitPack paths.
+#                HS zodl Zcash SDK fork (wallet >= 0.53.4) built from source.
 
 SCRIPT_VERSION="v0.6.7"
 SCRIPT_PATH="$(readlink -f "$0")"
@@ -68,7 +68,7 @@ EOF
   log_info "COMPARISON_RESULTS.yaml verdict: $1"
 }
 # die <code> <note>: ftbfs YAML, exit (2 bad input/env, 1 build/compare)
-die() { log_error "$2"; write_yaml ftbfs "$2"; echo ""; echo "Exit code: $1"; exit "$1"; }
+die() { log_error "$2"; write_yaml ftbfs "$2"; echo; echo "Exit code: $1"; exit "$1"; }
 
 if [[ "$EUID" -eq 0 ]]; then
   die 2 "Script was run as root; refusing to proceed"
@@ -79,12 +79,7 @@ version_arg=""
 apk_file=""
 device_sdk_arg=""
 
-require_arg() {
-  local flag="$1" val="${2:-}"
-  if [[ -z "$val" || "$val" == --* ]]; then
-    die 2 "${flag} requires a value"
-  fi
-}
+require_arg() { [[ -n "${2:-}" && "$2" != --* ]] || die 2 "$1 requires a value"; }
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -235,7 +230,7 @@ ADD https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.
 RUN echo "2d4ad908faea64047c1cc9cb747e6aa667c6ab192e09607bd16b67246a8cd6ae  /opt/bundletool.jar" | sha256sum -c - && \
   echo "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423  /opt/apktool.jar" | sha256sum -c -
 
-# rustup; zodl step installs its rust-toolchain.toml. JitPack paths.
+# rustup for zodl; JitPack paths
 ENV CARGO_HOME=/home/jitpack/.cargo RUSTUP_HOME=/home/jitpack/.rustup
 RUN cd /tmp && wget -q https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init && \
   echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  rustup-init" | sha256sum -c - && \
@@ -412,7 +407,7 @@ create_root_pom() {
   echo "Created root POM stub: ${group}:${artifact}:${version}"
 }
 
-echo ""; echo "=== Step 1: Clone all repos === $(date)"
+echo; echo "=== Step 1: Clone all repos === $(date)"
 
 git clone --depth 1 --branch __WALLET_VERSION__ "$GH/unstoppable-wallet-android.git" /build/wallet
 WS_FLAVOR="${WS_FLAVOR:-base}"
@@ -467,8 +462,14 @@ echo "Derived HS versions (wallet version catalog): monero=$MONERO_VER stellar=$
    "bitcoin=$BITCOIN_VER ethereum=$ETHEREUM_VER feerate=$FEERATE_VER market=$MARKET_VER solana=$SOLANA_VER" \
    "tron=$TRON_VER zano=$ZANO_VER hd-wallet=${HD_WALLET_VER:-<from deps>} thorchain=${THORCHAIN_VER:-<none>} xrp=${XRP_VER:-<none>} near=${NEAR_VER:-<none>} zodl=${ZODL_VER:-<none>}"
 
-if [[ -n "$ZODL_VER" ]]; then   # before bitcoin-kit takes /home/jitpack/build; recipe: the fork's jitpack.yml
-  echo ""; echo "=== Step 1z: zodl-android-wallet-sdk (Rust) === $(date)"
+clone_at_commit "$GH/ton-kit-android.git"                     "$TON_VER"      /build/deps/ton-kit-android
+clone_at_commit "$GH/stellar-kit-android.git"                 "$STELLAR_VER"  /build/deps/stellar-kit-android
+clone_at_commit "$GH/market-kit-android.git"                  "$MARKET_VER"   /build/deps/market-kit-android
+clone_at_commit "$GH/blockchain-fee-rate-kit-android.git"     "$FEERATE_VER"  /build/deps/blockchain-fee-rate-kit-android
+clone_at_commit "$GH/solana-kit-android.git"                  "$SOLANA_VER"   /build/deps/solana-kit-android
+clone_at_commit "$GH/zano-kit-android.git"                    "$ZANO_VER"     /build/deps/zano-kit-android
+if [[ -n "$ZODL_VER" ]]; then   # recipe: its jitpack.yml
+  echo; echo "=== Step 1z: zodl-android-wallet-sdk === $(date)"
   clone_at_commit "$GH/zodl-android-wallet-sdk.git" "$ZODL_VER" /home/jitpack/build
   cd /home/jitpack/build; cat jitpack.yml
   export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 CARGO_NET_GIT_FETCH_WITH_CLI=true
@@ -478,17 +479,12 @@ if [[ -n "$ZODL_VER" ]]; then   # before bitcoin-kit takes /home/jitpack/build; 
   for t in Arm Arm64; do ./gradlew ":backend-lib:cargoBuild$t" "${ZP[@]}"; rm -rf backend-lib/target/*-linux-android*; done
   ./gradlew publishToMavenLocal "${ZP[@]}" -x cargoBuildArm -x cargoBuildArm64 -x cargoBuildX86 -x cargoBuildX86_64
   Z=~/.m2/repository/com/github/horizontalsystems/zodl-android-wallet-sdk; mkdir -p "$Z"
-  cp -r ~/.m2/repository/com/zodl/android/* "$Z/"   # JitPack's coordinates
+  cp -r ~/.m2/repository/com/zodl/android/* "$Z/"   # JitPack coords
   sed -i 's/com\.zodl\.android/com.github.horizontalsystems.zodl-android-wallet-sdk/g' "$Z"/*/*/*.{pom,module}
-  cd /build; mkdir -p deps; mv /home/jitpack/build deps/zodl-android-wallet-sdk
+  # wallet pins JitPack's .module (we can't match) and AARs (must match)
+  for f in "$Z"/*/*/*.module; do sed -i "/\"${f##*/}\"/{n;s/\"[0-9a-f]\{64\}\"/\"$(sha256sum "$f"|cut -c1-64)\"/}" /build/wallet/gradle/verification-metadata.xml; done
+  cd /; mv /home/jitpack/build /build/deps/zodl-android-wallet-sdk
 fi
-
-clone_at_commit "$GH/ton-kit-android.git"                     "$TON_VER"      /build/deps/ton-kit-android
-clone_at_commit "$GH/stellar-kit-android.git"                 "$STELLAR_VER"  /build/deps/stellar-kit-android
-clone_at_commit "$GH/market-kit-android.git"                  "$MARKET_VER"   /build/deps/market-kit-android
-clone_at_commit "$GH/blockchain-fee-rate-kit-android.git"     "$FEERATE_VER"  /build/deps/blockchain-fee-rate-kit-android
-clone_at_commit "$GH/solana-kit-android.git"                  "$SOLANA_VER"   /build/deps/solana-kit-android
-clone_at_commit "$GH/zano-kit-android.git"                    "$ZANO_VER"     /build/deps/zano-kit-android
 
 clone_at_commit "$GH/bitcoin-kit-android.git"                 "$BITCOIN_VER"  /home/jitpack/build
 clone_at_commit "$GH/ethereum-kit-android.git"                "$ETHEREUM_VER" /build/deps/ethereum-kit-android
@@ -508,7 +504,7 @@ clone_at_commit "$GH/hd-wallet-kit-android.git" "$HD_WALLET_VER" /build/deps/hd-
 
 echo "All repos cloned."
 
-echo ""; echo "=== Step 2: hd-wallet-kit-android (Java 8) === $(date)"
+echo; echo "=== Step 2: hd-wallet-kit-android (Java 8) === $(date)"
 export JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64
 export PATH="$JAVA_HOME/bin:$ORIG_PATH"
 
@@ -517,18 +513,18 @@ sed -i "s/version '1.0.0'/version '$HD_WALLET_VER'/" build.gradle
 ./gradlew install --no-daemon
 ls -la ~/.m2/repository/com/github/horizontalsystems/hd-wallet-kit-android/"$HD_WALLET_VER"/
 
-echo ""; echo "=== Step 3: Switch to JDK 17 === $(date)"
+echo; echo "=== Step 3: Switch to JDK 17 === $(date)"
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 export PATH="$JAVA_HOME/bin:$ORIG_PATH"
 java -version
 
-echo ""; echo "=== Step 4a: ton-kit-android === $(date)"
+echo; echo "=== Step 4a: ton-kit-android === $(date)"
 cd /build/deps/ton-kit-android
 sed -i "s/from components.release/from components.release\\n                groupId = \\\"com.github.horizontalsystems\\\"\\n                artifactId = \\\"ton-kit-android\\\"\\n                version = \\\"$TON_VER\\\"/" tonkit/build.gradle
 ./gradlew :tonkit:publishToMavenLocal --no-daemon
 
 if [[ -n "$THORCHAIN_VER" ]]; then
-  echo ""; echo "=== Step 4b: thorchain-kit-android === $(date)"
+  echo; echo "=== Step 4b: thorchain-kit-android === $(date)"
   cd /build/deps/thorchain-kit-android
   local_hd thorchainkit/build.gradle
   if grep -qF "artifactId = 'thorchain-kit-android'" thorchainkit/build.gradle; then
@@ -541,35 +537,35 @@ if [[ -n "$THORCHAIN_VER" ]]; then
   ./gradlew :thorchainkit:publishToMavenLocal --no-daemon
 fi
 
-echo ""; echo "=== Step 4c: stellar-kit-android === $(date)"
+echo; echo "=== Step 4c: stellar-kit-android === $(date)"
 cd /build/deps/stellar-kit-android
 ensure_pub stellarkit/build.gradle stellar-kit-android "$STELLAR_VER"
 ./gradlew :stellarkit:publishToMavenLocal --no-daemon
 
-echo ""; echo "=== Step 4d: market-kit-android === $(date)"
+echo; echo "=== Step 4d: market-kit-android === $(date)"
 cd /build/deps/market-kit-android
 sed -i "s/version = '1.0.0'/version = '$MARKET_VER'/" marketkit/build.gradle
 ./gradlew :marketkit:publishToMavenLocal --no-daemon
 
-echo ""; echo "=== Step 4e: blockchain-fee-rate-kit-android === $(date)"
+echo; echo "=== Step 4e: blockchain-fee-rate-kit-android === $(date)"
 cd /build/deps/blockchain-fee-rate-kit-android
 sed -i "s/artifactId = 'feeratekit'/artifactId = 'blockchain-fee-rate-kit-android'/" feeratekit/build.gradle
 sed -i "s/version = '1.0.0'/version = '$FEERATE_VER'/" feeratekit/build.gradle
 ./gradlew :feeratekit:publishToMavenLocal --no-daemon
 
-echo ""; echo "=== Step 4f: solana-kit-android === $(date)"
+echo; echo "=== Step 4f: solana-kit-android === $(date)"
 cd /build/deps/solana-kit-android
 sed -i "s/version = '1.0.0'/version = '$SOLANA_VER'/" solanakit/build.gradle
 ./gradlew :solanakit:publishToMavenLocal --no-daemon
 
-echo ""; echo "=== Step 4g: zano-kit-android === $(date)"
+echo; echo "=== Step 4g: zano-kit-android === $(date)"
 echo "  [BLOB CAVEAT] zano links prebuilt .a (Zano engine/Boost/OpenSSL), not rebuilt"
 cd /build/deps/zano-kit-android
 ensure_pub zanokit/build.gradle zano-kit-android "$ZANO_VER" sv   # AGP 8.11.1
 ./gradlew :zanokit:publishToMavenLocal --no-daemon
 
 if [[ -n "$XRP_VER" ]]; then
-  echo ""; echo "=== Step 4h: xrp-kit-android === $(date)"
+  echo; echo "=== Step 4h: xrp-kit-android === $(date)"
   cd /build/deps/xrp-kit-android
   local_hd xrpkit/build.gradle
   ensure_pub xrpkit/build.gradle xrp-android "$XRP_VER"
@@ -577,14 +573,14 @@ if [[ -n "$XRP_VER" ]]; then
 fi
 
 if [[ -n "$NEAR_VER" ]]; then
-  echo ""; echo "=== Step 4i: near-android-kit === $(date)"
+  echo; echo "=== Step 4i: near-android-kit === $(date)"
   cd /build/deps/near-android-kit
   local_hd nearkit/build.gradle
   ensure_pub nearkit/build.gradle near-android-kit "$NEAR_VER"
   ./gradlew :nearkit:publishToMavenLocal --no-daemon
 fi
 
-echo ""; echo "=== Step 5a: bitcoin-kit-android === $(date)"
+echo; echo "=== Step 5a: bitcoin-kit-android === $(date)"
 cd /home/jitpack/build
 sed -i '/maven.*jitpack/i\        mavenLocal()' build.gradle
 for module in bitcoincore bitcoinkit bitcoincashkit dashkit ecashkit hodler litecoinkit; do
@@ -597,7 +593,7 @@ create_root_pom \
   "com.github.horizontalsystems.bitcoin-kit-android" \
   bitcoincore bitcoinkit bitcoincashkit dashkit ecashkit hodler litecoinkit
 
-echo ""; echo "=== Step 5b: ethereum-kit-android === $(date)"
+echo; echo "=== Step 5b: ethereum-kit-android === $(date)"
 cd /build/deps/ethereum-kit-android
 sed -i '/maven.*jitpack/i\        mavenLocal()' build.gradle
 for module in ethereumkit erc20kit uniswapkit oneinchkit nftkit merkleiokit; do
@@ -610,19 +606,19 @@ create_root_pom \
   "com.github.horizontalsystems.ethereum-kit-android" \
   ethereumkit erc20kit uniswapkit oneinchkit nftkit merkleiokit
 
-echo ""; echo "=== Step 5c: tron-kit-android === $(date)"
+echo; echo "=== Step 5c: tron-kit-android === $(date)"
 cd /build/deps/tron-kit-android
 local_hd tronkit/build.gradle
 sed -i "s/from components.release/from components.release\\n                groupId = \\\"com.github.horizontalsystems\\\"\\n                artifactId = \\\"tron-kit-android\\\"\\n                version = \\\"$TRON_VER\\\"/" tronkit/build.gradle
 ./gradlew :tronkit:publishToMavenLocal --no-daemon
 
-echo ""; echo "=== Step 5d: monero-kit-android === $(date)"
+echo; echo "=== Step 5d: monero-kit-android === $(date)"
 cd /build/deps/monero-kit-android
 sed -i '/maven.*jitpack/i\        mavenLocal()' settings.gradle
 ensure_pub monerokit/build.gradle monero-kit-android "$MONERO_VER" sv   # AGP 8.11.1, like zano
 ./gradlew :monerokit:publishToMavenLocal --no-daemon
 
-echo ""; echo "=== Step 6: Build wallet === $(date)"
+echo; echo "=== Step 6: Build wallet === $(date)"
 cd /build/wallet
 sed -i 's/org\.gradle\.jvmargs=.*/org.gradle.jvmargs=-Xmx4096M -Dkotlin.daemon.jvm.options="-Xmx4096M"/' gradle.properties
 rm -rf ~/.gradle/caches/
@@ -665,23 +661,23 @@ else
   echo "=== built splits ==="; ls -lh /output/built-splits/
 fi
 
-echo ""; echo "=== Step 7: Collect outputs === $(date)"
+echo; echo "=== Step 7: Collect outputs === $(date)"
 mkdir -p /output/patches
 for dep_dir in /build/deps/*/; do
   dep_name=$(basename "$dep_dir")
   git -C "$dep_dir" diff > "/output/patches/${dep_name}.patch" 2>/dev/null || true
 done
 
-echo ""; echo "=== Step 8: Tag type === $(date)"
+echo; echo "=== Step 8: Tag type === $(date)"
 git -C /build/wallet log -1 --pretty=format:"%H" > /output/commit.txt 2>/dev/null || true
 tt=$(git -C /build/wallet cat-file -t __WALLET_VERSION__ 2>/dev/null || echo unknown)
 [[ "$tt" == tag ]] && tt="annotated tag (signature not checked: no gpg in image)" || tt="lightweight ($tt)"
 echo "tagType:        __WALLET_VERSION__ is $tt" > /output/git-tag-verify.txt
 
-echo ""; echo "=== Source-build output ==="
+echo; echo "=== Source-build output ==="
 sha256sum /output/built-splits/*.apk
 
-echo ""; echo "=== Dependency resolution check ==="
+echo; echo "=== Dependency resolution check ==="
 WLOG=/output/wallet-build.log
 HS_LOCAL=$(grep -E "horizontalsystems" "$WLOG" 2>/dev/null | grep -Ec "\.m2/repository/com/github/horizontalsystems|mavenLocal" || true); HS_LOCAL=${HS_LOCAL:-0}
 JP_RE="Downloading https://jitpack\\.io/com/github/horizontalsystems|Downloaded from .*jitpack\\.io/com/github/horizontalsystems"
@@ -693,7 +689,7 @@ if [[ "$HS_LOCAL" -eq 0 || "$HS_JITPACK" -gt 0 ]]; then
   exit 1
 fi
 
-echo ""; echo "=== All builds complete at $(date) ==="
+echo; echo "=== All builds complete at $(date) ==="
 BUILD_SCRIPT_END
 
 sed -i "s/__WALLET_VERSION__/${wallet_version}/g" "$ctx/build.sh"
