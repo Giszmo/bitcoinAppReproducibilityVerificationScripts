@@ -154,9 +154,9 @@ gh_assets() {  # gh_assets RELEASE_JSON: "<sha256> <name>" per asset with a publ
     | sed -nE 's/.*"name":"([^"]+)".*"digest":"sha256:([0-9a-f]{64})".*/\2 \1/p'
 }
 
-ws_section "BUILD IMAGE (ubuntu 24.04 by digest; JDK 8 and 17, Android SDK, rustup by sha256)"
+ws_section "BUILD IMAGE"
 cat > "$W/ctx/Dockerfile" <<'DOCKERFILE_P3'
-# ubuntu:24.04 (noble) multi-arch index digest, pinned 2026-10-07
+# ubuntu:24.04 by digest, pinned 2026-10-07
 FROM docker.io/library/ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -240,7 +240,7 @@ elif [[ -d "$BINARY" ]]; then
     cp -- "$f" "$W/official/base/" || nov "Could not copy $f"
   done
   [[ -f "$W/official/base/base.apk" ]] || inv "Split directory without base.apk: $BINARY"
-  ls "$W/official/base"/split_config.{arm64_v8a,armeabi_v7a,x86_64,x86}.apk &>/dev/null || inv "Split directory has no ABI split; pass the whole device-pulled set"
+  [[ -n "$(ls "$W/official/base"/split_config.{arm64_v8a,armeabi_v7a,x86_64,x86}.apk 2>/dev/null)" ]] || inv "Split directory has no ABI split; pass the whole device-pulled set"
   [[ -z "$ARCH" ]] || [[ -f "$W/official/base/split_config.${ARCH//-/_}.apk" ]] || inv "--arch $ARCH but the split set has no split_config.${ARCH//-/_}.apk"
   LABEL[base]="Google Play split set ($(ls "$W/official/base" | wc -l) APKs)"
 else
@@ -252,6 +252,11 @@ pl="$(probe "$LEAD")" || exit 1
 IFS='|' read -r PKG VNAME VCODE SPLIT ABIS SIGNER UNIV <<< "$pl"
 [[ "$PKG" == "$APP_ID" ]] || inv "APK app ID is ${PKG:-unreadable}, not ${APP_ID}"
 [[ -n "$SIGNER" ]] || inv "${LEAD##*/}: no valid APK signature"
+if [[ "$MODE" == fat ]]; then
+  [[ -z "$SPLIT" ]] || inv "Single APK is the config split '${SPLIT}'; pass the whole split directory"
+  [[ -n "$ABIS" ]] || inv "Single APK has no native libraries (a lone Play base.apk); pass the whole split directory"
+  [[ -z "$ARCH" || "$ARCH" == universal || ",$ABIS," == *",$ARCH,"* ]] || inv "--arch ${ARCH} but the APK holds ${ABIS}"
+fi
 [[ "$VNAME" =~ ^[0-9.]+$ && "$VCODE" =~ ^[0-9]+$ ]] || nov "Could not read versionName/versionCode from ${LEAD##*/}"
 [[ -z "$VERSION" || "$VERSION" == "$VNAME" ]] || inv "--version ${VERSION} but the APK is ${VNAME}"
 VERSION="$VNAME" APP_HASH="$(ws_sha256 "$LEAD")"
@@ -259,11 +264,6 @@ if [[ "${#FLAVORS[@]}" -eq 2 ]]; then
   pl="$(probe "$W/official/fdroid/official.apk")" || exit 1
   IFS='|' read -r p2 v2 c2 _ _ s2 _ <<< "$pl"
   [[ "$p2|$v2|$c2|$s2" == "$PKG|$VNAME|$VCODE|$SIGNER" ]] || nov "The two GitHub APKs differ in app ID, version or signer"
-fi
-if [[ "$MODE" == fat ]]; then
-  [[ -z "$SPLIT" ]] || inv "Single APK is the config split '${SPLIT}'; pass the whole split directory"
-  [[ -n "$ABIS" ]] || inv "Single APK has no native libraries (a lone Play base.apk); pass the whole split directory"
-  [[ -z "$ARCH" || "$ARCH" == universal || ",$ABIS," == *",$ARCH,"* ]] || inv "--arch ${ARCH} but the APK holds ${ABIS}"
 fi
 if [[ "${FLAVORS[0]}" == x ]]; then
   ga=""; ws_dl "$API/releases/tags/$VERSION" "$W/release.json" && ga="$(gh_assets "$W/release.json" | awk -v h="$APP_HASH" '$1==h{print $2; exit}')"
@@ -336,12 +336,12 @@ create_root_pom() {  # create_root_pom GROUP ARTIFACT VERSION SUBGROUP MODULE...
     printf '</dependencies>\n</project>\n'; } > "$d/$a-$v.pom"
   echo "Manifest-Version: 1.0" > /tmp/ej/META-INF/MANIFEST.MF
   jar cfm "$d/$a-$v.jar" /tmp/ej/META-INF/MANIFEST.MF -C /tmp/ej META-INF
-  echo "Created root POM stub: $g:$a:$v"
 }
 
 step "1: Clone all repos"
 
 git clone --depth 1 --branch __WALLET_VERSION__ "$GH/unstoppable-wallet-android.git" /build/wallet || exit 10
+git config --global safe.directory '*'
 WS_FLAVOR="${WS_FLAVOR:-base}"
 if [[ "$WS_FLAVOR" == auto ]]; then
   kb=$(sed -nE 's/.*uswapApiKeyAndroid *= *"([^"]+)".*/\1/p' /build/wallet/app/build.gradle.kts | head -1)
@@ -412,7 +412,7 @@ if [[ -n "$ZODL_VER" ]]; then   # recipe: its jitpack.yml
   cp -r ~/.m2/repository/com/zodl/android/* "$Z/"   # JitPack coords
   sed -i 's/com\.zodl\.android/com.github.horizontalsystems.zodl-android-wallet-sdk/g' "$Z"/*/*/*.{pom,module}
   # wallet pins JitPack's .module (we can't match) and AARs (must match)
-  for f in "$Z"/*/*/*.module; do sed -i "/\"${f##*/}\"/{n;s/\"[0-9a-f]\{64\}\"/\"$(sha256sum "$f"|cut -c1-64)\"/}" /build/wallet/gradle/verification-metadata.xml; done
+  [[ ! -f /build/wallet/gradle/verification-metadata.xml ]] || for f in "$Z"/*/*/*.module; do sed -i "/\"${f##*/}\"/{n;s/\"[0-9a-f]\{64\}\"/\"$(sha256sum "$f"|cut -c1-64)\"/}" /build/wallet/gradle/verification-metadata.xml; done
   cd /; mv /home/jitpack/build /build/deps/zodl-android-wallet-sdk
 fi
 
@@ -432,7 +432,6 @@ require_nonempty "hd-wallet-kit-android version" "$HD_WALLET_VER"
 echo "  hd-wallet-kit-android (resolved direct or dependency pin): $HD_WALLET_VER"
 clone_at_commit "$GH/hd-wallet-kit-android.git" "$HD_WALLET_VER" /build/deps/hd-wallet-kit-android
 
-echo "All repos cloned."
 
 step "2: hd-wallet-kit-android (Java 8)"
 export JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64
@@ -486,7 +485,6 @@ sed -i "s/version = '1.0.0'/version = '$SOLANA_VER'/" solanakit/build.gradle
 ./gradlew :solanakit:publishToMavenLocal --no-daemon
 
 step "4g: zano-kit-android"
-echo "  [BLOB CAVEAT] zano links prebuilt .a (Zano engine/Boost/OpenSSL), not rebuilt"
 cd /build/deps/zano-kit-android
 ensure_pub zanokit/build.gradle zano-kit-android "$ZANO_VER" sv   # AGP 8.11.1
 ./gradlew :zanokit:publishToMavenLocal --no-daemon
@@ -638,7 +636,7 @@ case "$rc" in
 esac
 COMMIT="$(cat "$W/built/commit.txt" 2>/dev/null || true)" TAG_INFO="$(cat "$W/built/git-tag-verify.txt" 2>/dev/null || true)"
 if [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] && ws_dl "$API/commits/$COMMIT" "$W/commit.json"; then
-  SIG="$(tr -d ' \n' < "$W/commit.json" | grep -oE '"verification":\{"verified":(true|false),"reason":"[a-z_]+"' | sed -E 's/.*:(true|false),.*:"(.*)"/\1 (\2)/')"
+  SIG="$(tr -d ' \n' < "$W/commit.json" | grep -oE '"verification":\{"verified":(true|false),"reason":"[a-z_]+"' | sed -E 's/.*:(true|false),.*:"(.*)"/\1 (\2)/' || true)"
 fi
 SIG="GitHub's commit signature check: ${SIG:-not read}"
 [[ "${FLAVORS[0]}" != auto ]] || { fl="$(cat "$W/built/flavor.txt")"; mv "$W/official/auto" "$W/official/$fl"; LABEL[$fl]="${LABEL[auto]}"; FLAVORS=("$fl"); }
@@ -668,13 +666,13 @@ ws_section "BUILD RECORD (ws-buildlock, verdict unaffected)"
 BL_SH="$W/ctx/ws-buildlock.sh" BL="$W/build-lock/build-lock.json"
 if ws_dl "https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/${BUILDLOCK_REV}/scripts/rb/ws-buildlock.sh" "$BL_SH" \
    && [[ "$(ws_sha256 "$BL_SH")" == "$BUILDLOCK_SHA256" ]]; then
-  ctr lock "$W/build-lock.log" -v "$W/build-lock:/build-lock" -v "$BL_SH:/bl.sh:ro" -v "$W/gradle:/g:ro" -v "$W/wallet:/src:ro" \
+  ctr lock "$W/build-lock.log" -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' -v "$W/build-lock:/build-lock" -v "$BL_SH:/bl.sh:ro" -v "$W/gradle:/g:ro" -v "$W/wallet:/src:ro" \
     "$IMG" bash /bl.sh --out /build-lock --gradle-home /g --src /src --app-id "$APP_ID" --version "$VERSION" --platform android --commit "$COMMIT" >/dev/null \
     && [[ -s "$BL" ]] && grep -q '"ecosystem": *"gradle"' "$BL" && BLF="$BL" && ws_ok "build-lock.json: ${BL} (sha256 $(ws_sha256 "$BL"))" \
     || ws_warn "No usable build-lock.json with gradle rows (see ${W}/build-lock.log)."
 else ws_warn "build-lock skipped: no ws-buildlock.sh with the expected sha256."; fi
 
-ws_section "COMPARE (every ZIP entry; signing files and Play-only metadata excluded by rule)"
+ws_section "COMPARE (every ZIP entry)"
 cat > "$W/ctx/p5.sh" <<'P5_SPLIT_END'
 #!/bin/bash
 set -uo pipefail
