@@ -582,7 +582,10 @@ case "$rc" in
   69) nov "Tag ${VERSION} is not the commit fdroiddata built (${FD_COMMIT})" ;;
   10|11) nov "A git clone or checkout failed (network, or a ref the version catalog names is gone)" ;;
   *) [[ "$rc" -ne 90 && "$rc" -lt 128 ]] || nov "Build exited ${rc} (log not written, killed or stopped)"
-     k="$(ws_gradle_failure_kind "$W/build.log")"
+     # Only the failing step's own output decides: good builds print "error:" lines in earlier steps
+     # (hd-wallet-kit: javac "unmappable character" in comments).
+     awk '/^=== Step /{n=NR} {l[NR]=$0} END{for(i=(n?n:1);i<=NR;i++) print l[i]}' "$W/build.log" 2>/dev/null | grep -v 'unmappable character for encoding' > "$W/failed-step.log" || true
+     k="$(ws_gradle_failure_kind "$W/failed-step.log")"
      [[ "$k" != unknown ]] || k="$(ws_gradle_failure_kind "$W/built/wallet-build.log")"
      [[ "$k" == source ]] || nov "Build failed (exit ${rc}, ${k}); not a compiler error in the source. Log: $W/build.log"
      FTBFS="the build failed at tag ${VERSION} with a compiler or resource error (exit ${rc}). Log: build.log, built/wallet-build.log" ;;
