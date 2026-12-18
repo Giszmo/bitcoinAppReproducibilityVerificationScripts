@@ -440,7 +440,9 @@ switch ($P) {
       Move-Item (Get-ChildItem "$W\x$z")[0].FullName $to[$z] -ErrorAction Stop
     }
     ("y`n" * 40) | & "$S\cmdline-tools\latest\bin\sdkmanager.bat" --licenses | Out-Null
-    X 51 "$S\cmdline-tools\latest\bin\sdkmanager.bat" platform-tools build-tools`;36.0.0 platforms`;android-36 ndk`;28.2.13676358 cmake`;3.22.1
+    # NDK 27 is react-native-nitro-tor's ndkVersion; without it Gradle fetches it mid-build. sdkmanager checks the SHA-1 Google
+    # publishes: android-ndk-r27-windows.zip 0ea2756e6815356831bda3af358cce4cdb6a981e (sha256 342ceafd7581ae26a0bd650a5e0bbcd0aa2ee15eadfd7508b3dedeb1372d7596).
+    X 51 "$S\cmdline-tools\latest\bin\sdkmanager.bat" platform-tools build-tools`;36.0.0 platforms`;android-36 ndk`;28.2.13676358 ndk`;27.0.12077973 cmake`;3.22.1
     X 51 git config --global safe.directory '*'; X 51 git config --global core.autocrlf false; X 51 git config --global core.longpaths true
     "go: $(go version); node $(node --version); bun $(bun --version); $(cmd /c 'java -version 2>&1' | Select-Object -First 1)"
   }
