@@ -186,9 +186,9 @@ RUN mkdir /usr/local/android-sdk && cd /usr/local/android-sdk && \
     mv latest cmdline-tools && rm commandlinetools-linux-8092744_latest.zip
 RUN echo y | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;33.0.2" "platforms;android-33" && \
     (yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true)
-# Not in ACINQ's image, for the C11 library rebuilds only (their CI: JDK 21, cmake, a C toolchain).
-# The app build sets JAVA_HOME to JDK 17.
-RUN apt-get install -y --no-install-recommends openjdk-21-jdk-headless build-essential cmake && \
+# Not in ACINQ's image, for the C11 library rebuilds only (their CI: JDK 21, cmake, a C toolchain and the
+# aarch64 cross compiler, which secp256k1-kmp's JVM publication needs). The app build sets JAVA_HOME to JDK 17.
+RUN apt-get install -y --no-install-recommends openjdk-21-jdk-headless build-essential cmake g++-aarch64-linux-gnu binutils-aarch64-linux-gnu && \
     rm -rf /var/lib/apt/lists/*
 ADD https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar /opt/apktool.jar
 RUN echo "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423  /opt/apktool.jar" | sha256sum -c -
@@ -275,6 +275,8 @@ SHORT9=0; [[ "$(printf '%s\n' 2.9.0 "$VERSION" | sort -V | head -n1)" == 2.9.0 ]
 
 ws_section "GRADLE WRAPPERS (C11 build tools)"
 fetch "https://gradle.org/release-checksums/" "$W/gradle-checksums.html"
+# The page must be the real list (it holds the Gradle 6.5.1 wrapper's checksum), or a wrapper would wrongly count as unknown.
+grep -qF 70239e6ca1f0d5e3b2808ef6d82390cf9ad58d3a3a0d271677a51d1b89475857 "$W/gradle-checksums.html" || nov "gradle.org's checksum page is not the expected list (maintenance page or new format)"
 WRAP_BAD=""
 wrap_check() {  # wrap_check NAME JAR
   local h; h="$(ws_sha256 "$2")"
@@ -356,8 +358,8 @@ find "$W/gradle/caches/modules-2/files-2.1" -mindepth 5 -maxdepth 5 -type f -pat
 while IFS=/ read -r g a v _; do
   case "$a" in
     secp256k1-kmp-jvm)           r=secp256k1-kmp t=":publishJvmPublicationToMavenLocal" ;;
-    secp256k1-kmp-jni-jvm)       r=secp256k1-kmp t=":jni:jvm:publishJvmPublicationToMavenLocal" ;;
-    secp256k1-kmp-jni-jvm-linux) r=secp256k1-kmp t=":jni:jvm:linux:publishJvmPublicationToMavenLocal" ;;
+    secp256k1-kmp-jni-jvm)       r=secp256k1-kmp t=":jni:jvm:all:publishJvmPublicationToMavenLocal" ;;
+    # -jni-jvm-linux is not rebuilt: ACINQ's CI compiles it with the runner's GCC (15.2.0 for 0.26.0), and its .so files are not in the APK.
     secp256k1-kmp-jni-android)   r=secp256k1-kmp t=":jni:android:publishAndroidPublicationToMavenLocal" ;;
     bitcoin-kmp-jvm)             r=bitcoin-kmp   t=":publishJvmPublicationToMavenLocal" ;;
     lightning-kmp-core-jvm)      r=lightning-kmp t=":lightning-kmp-core:publishJvmPublicationToMavenLocal" ;;
@@ -372,8 +374,11 @@ cat > "$W/ctx/libs.sh" <<'LIBS_BUILD_END'
 #!/bin/bash
 set -uo pipefail
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64; export PATH="$JAVA_HOME/bin:$PATH"
+# Folders as on ACINQ's CI (GitHub Actions): the Build IDs of the Android .so files depend on them.
+mkdir -p /usr/local/lib/android && mv "$ANDROID_HOME" /usr/local/lib/android/sdk || exit 21
+export ANDROID_HOME=/usr/local/lib/android/sdk ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
 while read -r repo ver tasks; do
-  d="/libs/$repo-$ver"; echo; echo "=== $repo v$ver: $tasks ==="
+  d="/home/runner/work/$repo/$repo"; echo; echo "=== $repo v$ver: $tasks ==="
   {
     git clone --quiet "https://github.com/ACINQ/$repo.git" "$d" || exit 10
     git -C "$d" rev-parse --verify --quiet "refs/tags/v$ver^{commit}" >/dev/null || exit 11
@@ -386,14 +391,14 @@ while read -r repo ver tasks; do
 done < /ctx/libs2.txt
 LIBS_BUILD_END
 rc=0
-ctr libs "$W/libs.log" "${GC[@]}" -v "$W/ctx:/ctx:ro" -v "$W/libs:/libs" -v "$W/m2:/root/.m2" -v "$W/lgradle:/root/.gradle" \
+ctr libs "$W/libs.log" "${GC[@]}" -v "$W/ctx:/ctx:ro" -v "$W/libs:/home/runner/work" -v "$W/m2:/root/.m2" -v "$W/lgradle:/root/.gradle" \
   "$IMG" bash /ctx/libs.sh || rc=$?
 case "$rc" in
   0) ;;
   11) nov "A library tag the app build pins is missing upstream (see libs.log)" ;;
   *) nov "C11 library rebuild failed (exit ${rc}, $(ws_gradle_failure_kind "$W/libs.log")). Log: $W/libs.log" ;;
 esac
-for d in "$W"/libs/*/; do [[ -f "$d/gradle/wrapper/gradle-wrapper.jar" ]] && wrap_check "$(basename "$d")" "$d/gradle/wrapper/gradle-wrapper.jar"; done
+for d in "$W"/libs/*/*/; do [[ -f "$d/gradle/wrapper/gradle-wrapper.jar" ]] && wrap_check "$(basename "$d")" "$d/gradle/wrapper/gradle-wrapper.jar"; done
 C11_D=0 C11_N=0
 while IFS= read -r p; do
   f="${p##*/}" u="$W/gradle/caches/modules-2/files-2.1/$p"
@@ -468,6 +473,6 @@ ws_write_yaml "$verdict" "Phoenix ${VERSION} (${VCODE}), tag ${TAG} = commit ${C
 Official: ${LBL}; appHash ${APP_HASH}.
 Build: ACINQ's Dockerfile steps (ubuntu 24.04 by digest, JDK 17), :phoenix-android:assembleRelease from a full clone.
 Compared every ZIP entry: ${T} diff(s), ${M} META-INF signing files (official only), ${ACC} accepted (resources.arsc with identical decoded res/), ${N} counted.
-C11: ACINQ libraries rebuilt from their tags: ${C11_D} differ from the files the build used; not rebuilt: ${C11_NR:-none} (darwin/mingw jars need macOS/Windows hosts). Gradle wrappers not in Gradle's checksums: ${WB:-none}.${BLF:+ build-lock.json in the workspace.}" "${HASHES[@]}"
+C11: ACINQ libraries rebuilt from their tags: ${C11_D} differ from the files the build used; not rebuilt: ${C11_NR:-none} (darwin/mingw jars need macOS/Windows hosts; the linux jar is not in the APK). Gradle wrappers not in Gradle's checksums: ${WB:-none}.${BLF:+ build-lock.json in the workspace.}" "${HASHES[@]}"
 [[ "$verdict" == reproducible ]] && exit 0
 exit 1
