@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # P.CASH Terminal reproducible build verification, every channel
-# Version:          v0.9.2
+# Version:          v0.9.3
 # Organization:     WalletScrutiny.com
 # Last modified by: Carol (Buzz), Claude Code for Danny
-# Last modified on: 2026-11-03
+# Last modified on: 2026-12-21
 # App ID:           cash.p.terminal
 # Project:          https://github.com/piratecash/pcash-wallet
 #
@@ -20,7 +20,7 @@
 # Users are responsible for lawful use. Review before running.
 # Exit codes: 0 = identical, 1 = difference or build failure, 2 = wrong input (no YAML).
 
-SCRIPT_VERSION="v0.9.2"
+SCRIPT_VERSION="v0.9.3"
 
 SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/$(basename -- "${BASH_SOURCE[0]}")"
 SCRIPT_HASH="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
@@ -154,7 +154,7 @@ if [[ "$CONTAINER_CMD" == "podman" ]]; then
 else
   CONTAINER_RUN_USER_ARGS=(--user "${HOST_UID}:${HOST_GID}" -e HOME=/tmp)
 fi
-MEM_LIMIT="${MEM_LIMIT:-16g}"
+MEM_LIMIT="${MEM_LIMIT:-24g}"
 MEM_ARGS=()
 [[ -n "$MEM_LIMIT" ]] && MEM_ARGS=(--memory="$MEM_LIMIT")
 crun() { $CONTAINER_CMD run --rm "${CONTAINER_RUN_USER_ARGS[@]}" "${MEM_ARGS[@]}" "$@"; }
