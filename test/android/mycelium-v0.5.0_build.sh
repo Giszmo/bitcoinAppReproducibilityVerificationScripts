@@ -440,7 +440,7 @@ sed -i 's/^import androidx\.annotation\.[A-Za-z]*;$/&\n\n/' NetCipher.java clien
 sed -i 's/^import androidx\.annotation\.[A-Za-z]*;$/&\n/' proxy/NetCipherURLStreamHandlerFactory.java proxy/SignatureUtils.java
 [[ "$(grep -c 'ContextCompat\.registerReceiver(context, orbot' $O)" == 2 && "$(grep -c 'RECEIVER_EXPORTED);$' $O)" == 2 ]] \
   && ! grep -rq 'android\.support\.\|context\.registerReceiver' . || { echo "FATAL: the patch did not apply as expected"; exit 12; }
-git diff > /w/nc/patch.diff; git diff --stat
+git diff | tee /w/nc/patch.diff
 cd /w/nc/src/libnetcipher/src || exit 9
 A="$ANDROID_HOME/platforms/android-34/android.jar"
 unzip -p /w/nc/core.aar classes.jar > /w/nc/core.jar || exit 9
@@ -460,11 +460,12 @@ NC_END
 # UTF-8 name flag (0x800); MANIFEST.MF is Gradle's default. A class missing from the rebuild is left out.
 import os, struct, sys, zipfile
 src = zipfile.ZipFile(sys.argv[1]); out = zipfile.ZipFile(sys.argv[2], 'w')
+C = '/w/nc/classes/'
 for e in src.infolist():
     n = e.filename; d = n.endswith('/')
     if n == 'META-INF/MANIFEST.MF': data = b'Manifest-Version: 1.0\r\n\r\n'
     elif d: data = b''
-    elif os.path.isfile('/w/nc/classes/' + n): data = open('/w/nc/classes/' + n, 'rb').read()
+    elif os.path.realpath(C + n).startswith(C) and os.path.isfile(C + n): data = open(C + n, 'rb').read()
     else: print('not rebuilt: ' + n); continue
     z = zipfile.ZipInfo(n, date_time=e.date_time); z.compress_type = zipfile.ZIP_DEFLATED
     z.create_system = 3; z.create_version = 20; z.extract_version = 20
