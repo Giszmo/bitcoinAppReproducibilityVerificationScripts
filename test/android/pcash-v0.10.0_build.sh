@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # P.CASH Terminal reproducible build verification, every channel
-# Version:          v0.9.3
+# Version:          v0.10.0
 # Organization:     WalletScrutiny.com
 # Last modified by: Carol (Buzz), Claude Code for Danny
-# Last modified on: 2026-12-21
+# Last modified on: 2026-12-22
 # App ID:           cash.p.terminal
 # Project:          https://github.com/piratecash/pcash-wallet
 #
@@ -15,78 +15,78 @@
 # Steps: 1 parse args. 2 no --binary: download + GPG-verify p.cash.apk. 3 classify input, read
 # metadata, detect lineage. 4 build in a pinned container. 5 compare; only EARNED exclusions.
 # 6 results block + COMPARISON_RESULTS.yaml. Rationale: ws-notes script-notes/android/cash.p.terminal/changelog.md
+# Library ws-rb-core (#1023). Fresh Gradle cache per run; ws-buildlock runs in the build container and
+# writes build-lock/build-lock.json (#1000), which never changes the verdict.
 #
 # For technical analysis and reproducible build verification only; no warranty of any kind.
 # Users are responsible for lawful use. Review before running.
-# Exit codes: 0 = identical, 1 = difference or build failure, 2 = wrong input (no YAML).
+# Exit codes: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 wrong input or no library; 130 stopped.
 
-SCRIPT_VERSION="v0.9.3"
+SCRIPT_VERSION="v0.10.0"
 
-SCRIPT_PATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/$(basename -- "${BASH_SOURCE[0]}")"
-SCRIPT_HASH="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
-echo "$(basename -- "$SCRIPT_PATH") $SCRIPT_VERSION sha256:${SCRIPT_HASH:-N/A}"
+SCRIPT_PATH="$(readlink -f "$0")"
+SCRIPT_NAME="$(basename -- "$SCRIPT_PATH")"
+SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
+SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
+echo "${SCRIPT_NAME} $SCRIPT_VERSION sha256:${SCRIPT_SHA256}"
 
-# No -e: diff and cmp return 1 on legitimate differences.
+# No -e and no ERR trap: diff, cmp and grep -c return 1 on legitimate results; each failure is handled where it happens.
 set -uo pipefail
 
-SCRIPT_NAME="$(basename -- "$SCRIPT_PATH")"
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# ---- WalletScrutiny library (GitLab #1023), pinned by sha256: standard loader ----
+WS_LIB_DIR0="$(dirname "$(readlink -f "$0")")"
+if command -v flock >/dev/null 2>&1; then
+  flock -n "$WS_LIB_DIR0/.comparison_results.lock" true 2>/dev/null && rm -f -- "$WS_LIB_DIR0/COMPARISON_RESULTS.yaml"
+else
+  WS_LIB_P="$(cat "$WS_LIB_DIR0/.comparison_results.lock.d/pid" 2>/dev/null || true)"
+  case "$WS_LIB_P" in ''|*[!0-9]*) WS_LIB_P="";; esac
+  { [ -n "$WS_LIB_P" ] && kill -0 "$WS_LIB_P" 2>/dev/null; } || rm -f -- "$WS_LIB_DIR0/COMPARISON_RESULTS.yaml"
+fi
+WS_LIB=ws-rb-core WS_LIB_VERSION=1.1.0
+WS_LIB_REV=3bafe3b5961f11bcf1fa4fbbe3f4f206d53a61d0 WS_LIB_SHA256=4f0920dc8edb1e07aefbb4748d72fd3cc011eb769aaa40de8b5a6a9026312c7e
+ws_lib_load() {
+  local c f u t=""
+  ws_lib_ok() { [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$WS_LIB_SHA256" ]; }
+  if [ -n "${WS_LIB_FILE:-}" ]; then
+    f="$WS_LIB_FILE"
+    ws_lib_ok "$f" || { echo "[FAIL] WS_LIB_FILE $f is not sha256 $WS_LIB_SHA256: no verdict" >&2; exit 2; }
+  else
+    c="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
+    if [ -n "$c" ] && mkdir -p "$c/ws-rb-lib" 2>/dev/null; then c="$c/ws-rb-lib"
+    else t="$(mktemp -d 2>/dev/null)" || { echo "[FAIL] no folder to fetch $WS_LIB into: no verdict" >&2; exit 2; }; c="$t"; fi
+    f="$c/$WS_LIB_SHA256.sh"
+    if ! ws_lib_ok "$f"; then
+      u="https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/$WS_LIB_REV/scripts/rb/lib/$WS_LIB-$WS_LIB_VERSION.sh"
+      curl -fsSL --max-time 60 -o "$f.$$" "$u" 2>/dev/null && ws_lib_ok "$f.$$" && mv -f "$f.$$" "$f"
+      rm -f "$f.$$"
+    fi
+  fi
+  ws_lib_ok "$f" || { [ -z "$t" ] || rm -rf -- "$t"; echo "[FAIL] $WS_LIB $WS_LIB_VERSION ($WS_LIB_SHA256) unavailable or altered: no verdict" >&2; exit 2; }
+  WS_LIB_PATH="$f" WS_LIB_TMP="$t"
+  . "$f"
+  [ -z "$t" ] || [ -n "${WS_LIB_MOUNT:-}" ] || rm -rf -- "$t"
+  [ "${WS_LIB_LOADED_VERSION:-}" = "$WS_LIB_VERSION" ] || { echo "[FAIL] $f holds ${WS_LIB_LOADED_VERSION:-no version}, not $WS_LIB_VERSION: no verdict" >&2; exit 2; }
+  echo "Library: $WS_LIB $WS_LIB_VERSION sha256: $WS_LIB_SHA256"
+}
+ws_lib_load
+
 APP_ID="cash.p.terminal"
 REPO_URL="https://github.com/piratecash/pcash-wallet"
 GPG_FPR="8A47C2ABED2839E671B50620A6F0CB1BB25FFE99"
-HOST_UID="$(id -u)"
-HOST_GID="$(id -g)"
+BUILDLOCK_REV="0a995d9fa779ac6083b30a5269a689643d6b26b2"
+BUILDLOCK_SHA256="9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97"
 
-NC="\033[0m"; GREEN="\033[1;32m"; YELLOW="\033[1;33m"; RED="\033[1;31m"; BLUE="\033[1;34m"
-log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
-log_success() { echo -e "${GREEN}[OK]${NC} $*"; }
-log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
-log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 banner() { printf '\n== %s ==\n  %s\n' "$*" "$(date)"; }
 section() { printf -- '\n-- %s --\n' "$*"; }
-sha256of() { sha256sum "$1" | awk '{print $1}'; }
+abort() { ws_no_verdict "$1"; }      # says nothing about the source: exit 1, no YAML
 
-execution_dir="$SCRIPT_DIR"
-invocation_dir="$(pwd -P)"
-[[ " $* " == *" --help "* || " $* " == *" -h "* ]] || \
-  rm -f "${execution_dir}/COMPARISON_RESULTS.yaml" "${invocation_dir}/COMPARISON_RESULTS.yaml"
-
-generate_yaml() {
-  cat > "${execution_dir}/COMPARISON_RESULTS.yaml" <<EOF
-script_version: $SCRIPT_VERSION
-verdict: $1
-notes: |
- $2
-EOF
-  [[ "$invocation_dir" != "$execution_dir" ]] && cp -f "${execution_dir}/COMPARISON_RESULTS.yaml" \
-    "${invocation_dir}/COMPARISON_RESULTS.yaml" 2>/dev/null
-  log_info "COMPARISON_RESULTS.yaml written with verdict: $1"
-}
-
-# ftbfs: only when the source itself fails to build.
-fail() { generate_yaml "ftbfs" "$2"; echo ""; echo "Exit code: $1"; exit "$1"; }
-
-# Wrong input is not a build result: no YAML, exit 2.
-die_invalid() {
-  log_error "$1"
-  echo ""; echo "Exit code: 2 (wrong input; no COMPARISON_RESULTS.yaml written)"
-  exit 2
-}
-
-abort() {
-  log_error "$1"
-  echo ""; echo "Exit code: 1 (no verdict; no COMPARISON_RESULTS.yaml written)"
-  exit 1
-}
-
-trap 'echo ""; log_error "Stopped. No verdict written."; exit 130' INT TERM
-[[ "$EUID" -eq 0 ]] && die_invalid "Do not run this script as root."
+ws_refuse_root
+trap ws_on_exit EXIT
+trap 'exit 130' INT TERM
 
 version_arg=""; binary_arg=""; arch_arg=""; type_arg=""; rev_arg="${WS_GIT_REVISION:-}"
 
-require_arg() {
-  [[ -z "${2:-}" || "$2" == --* ]] && die_invalid "$1 requires a value (got: '${2:-<nothing>}')"
-}
+require_arg() { ws_require_value "$1" "${2:-}"; }
 
 usage() {
   cat <<USAGE
@@ -99,7 +99,7 @@ Usage: ${SCRIPT_NAME} [--binary <path>] [--version <v>] [--type google|fdroid] [
  --arch          Checked against the artifact's ABIs; mismatch exits 2.
  WS_DEVICE_SDK env: Play device API level (36). GITHUB_TOKEN env: optional.
 
-Exit codes: 0 = identical, 1 = any difference, 2 = wrong input (no YAML written).
+Exit codes: 0 reproducible, 1 not reproducible/ftbfs/no verdict (no YAML), 2 wrong input (no YAML).
 USAGE
 }
 
@@ -111,8 +111,8 @@ while [[ $# -gt 0 ]]; do
     --arch)         require_arg --arch    "${2:-}"; arch_arg="$2";    shift 2 ;;
     --type)         require_arg --type    "${2:-}"; type_arg="$2";    shift 2 ;;
     --git-revision) require_arg --git-revision "${2:-}"; rev_arg="$2"; shift 2 ;;
-    -h|--help)      usage; echo "Exit code: 0"; exit 0 ;;
-    *)              log_warn "Unknown argument: $1 (ignored)"; shift ;;
+    -h|--help)      usage; exit 0 ;;
+    *)              ws_unknown_arg "$1" "${2:-}"; shift "$WS_SHIFT" ;;
   esac
 done
 
@@ -122,17 +122,17 @@ if [[ -z "$binary_arg" ]]; then
   case "$type_arg" in
     ""|fdroid) DL_CHANNEL=fdroid ;;
     google)    DL_CHANNEL=google ;;
-    *) die_invalid "--type '${type_arg}' without --binary: use google or fdroid. Play splits cannot be downloaded." ;;
+    *) ws_invalid "--type '${type_arg}' without --binary: use google or fdroid. Play splits cannot be downloaded." ;;
   esac
-  [[ -z "$version_arg" || "$version_arg" =~ ^[0-9][0-9A-Za-z.]*$ ]] || die_invalid "--version '${version_arg}' is not a version number"
+  [[ -z "$version_arg" || "$version_arg" =~ ^[0-9][0-9A-Za-z.]*$ ]] || ws_invalid "--version '${version_arg}' is not a version number"
 else
-  [[ -e "$binary_arg" ]] || die_invalid "--binary path does not exist: ${binary_arg}"
-  [[ -f "$binary_arg" || -d "$binary_arg" ]] || die_invalid "--binary is neither a file nor a directory: ${binary_arg}"
+  [[ -e "$binary_arg" ]] || ws_invalid "--binary path does not exist: ${binary_arg}"
+  [[ -f "$binary_arg" || -d "$binary_arg" ]] || ws_invalid "--binary is neither a file nor a directory: ${binary_arg}"
   binary_arg="$(realpath "$binary_arg")"
-  [[ -n "$type_arg$version_arg" ]] && log_info "--type/--version logged only; the artifact decides"
+  [[ -n "$type_arg$version_arg" ]] && ws_info "--type/--version logged only; the artifact decides"
 fi
 [[ -z "$rev_arg" || "$rev_arg" =~ ^[0-9a-fA-F]{7,40}$ ]] || \
-  die_invalid "--git-revision must be 7-40 hex characters (got: '${rev_arg}')"
+  ws_invalid "--git-revision must be 7-40 hex characters (got: '${rev_arg}')"
 want_abi=""
 case "$arch_arg" in
   "") ;;
@@ -140,59 +140,34 @@ case "$arch_arg" in
   armeabi-v7a|armeabi_v7a|armv7|arm) want_abi=armeabi-v7a ;;
   x86_64|x86-64|amd64) want_abi=x86_64 ;;
   x86|i686) want_abi=x86 ;;
-  *) die_invalid "--arch '${arch_arg}' is not an Android ABI" ;;
+  *) ws_invalid "--arch '${arch_arg}' is not an Android ABI" ;;
 esac
 
-if [[ -z "${CONTAINER_CMD:-}" ]]; then
-  if command -v podman &>/dev/null; then CONTAINER_CMD=podman
-  elif command -v docker &>/dev/null; then CONTAINER_CMD=docker
-  else die_invalid "Neither docker nor podman found in PATH"; fi
-fi
-
-if [[ "$CONTAINER_CMD" == "podman" ]]; then
-  CONTAINER_RUN_USER_ARGS=(--userns=keep-id -e HOME=/tmp)
-else
-  CONTAINER_RUN_USER_ARGS=(--user "${HOST_UID}:${HOST_GID}" -e HOME=/tmp)
-fi
+ws_results_init
+ws_engine
 MEM_LIMIT="${MEM_LIMIT:-24g}"
 MEM_ARGS=()
 [[ -n "$MEM_LIMIT" ]] && MEM_ARGS=(--memory="$MEM_LIMIT")
-crun() { $CONTAINER_CMD run --rm "${CONTAINER_RUN_USER_ARGS[@]}" "${MEM_ARGS[@]}" "$@"; }
+# shellcheck disable=SC2046
+crun() { ws_ctr run --rm $(ws_user_flags) -e HOME=/tmp "${MEM_ARGS[@]}" "$@"; }
 
 section "PRE-FLIGHT: HOST TOOL CHECK"
-printf "  %-10s OK  (%s)\n" "$CONTAINER_CMD" "$(command -v "$CONTAINER_CMD")"
+printf "  %-10s OK  (%s)\n" "$WS_ENGINE" "$(command -v "$WS_ENGINE")"
 echo "  Nothing else on the host: JDK, SDK, gpg, apktool run in the container."
 
-RUN_ID="$(date +%s)-$$"
-IMG="localhost/ws-pcash-${RUN_ID}"
-workspace="${invocation_dir}/pcash_verification_${version_arg:-provided}_${RUN_ID}"
+IMG="localhost/ws-pcash:${WS_RUN_ID}"
+ws_workspace pcash "${version_arg:-provided}"
+workspace="$WS_WORKDIR"
 META_DIR="${workspace}/metadata"
 BUILD_DIR="${workspace}/source-build"
 CMP_DIR="${workspace}/comparison"
 OFFICIAL_DIR="${workspace}/official"
 DL_DIR="${workspace}/download"
+GRADLE_DIR="${workspace}/gradle-home"   # fresh, empty Gradle cache for this run only (#1000)
+LOCK_DIR="${workspace}/build-lock"
 img_ctx=""
-
-mkdir "$workspace" || abort "Could not create workspace ${workspace}"
-mkdir -p "$META_DIR" "$BUILD_DIR" "$CMP_DIR" "$OFFICIAL_DIR" "$DL_DIR" || abort "Could not create workspace folders"
-
-ensure_user_ownership() {
-  [[ -e "$1" ]] || return 0
-  if [[ "$CONTAINER_CMD" == "podman" ]]; then
-    podman unshare chown -R 0:0 "$1" >/dev/null 2>&1 || log_warn "Could not normalise ownership for $1"
-    return 0
-  fi
-  $CONTAINER_CMD image inspect "$IMG" >/dev/null 2>&1 || return 0
-  $CONTAINER_CMD run --rm -v "$1:/target" "$IMG" sh -c "chown -R ${HOST_UID}:${HOST_GID} /target" \
-    >/dev/null 2>&1 || log_warn "Could not normalise ownership for $1"
-}
-
-cleanup() {
-  ensure_user_ownership "$workspace"
-  $CONTAINER_CMD rmi -f "$IMG" >/dev/null 2>&1 || true
-  [[ -n "$img_ctx" ]] && rm -rf "$img_ctx" 2>/dev/null
-}
-trap cleanup EXIT
+mkdir -p "$META_DIR" "$BUILD_DIR" "$CMP_DIR" "$OFFICIAL_DIR" "$DL_DIR" "$GRADLE_DIR" "$LOCK_DIR" || abort "Could not create workspace folders"
+ws_cleanup_hook() { [[ -z "$img_ctx" ]] || rm -rf "$img_ctx"; }
 
 banner "P.CASH TERMINAL WALLET - REPRODUCIBLE BUILD VERIFICATION"
 cat <<EOF
@@ -200,7 +175,7 @@ cat <<EOF
  App ID:    ${APP_ID}
  Repo:      ${REPO_URL}
  Binary:    ${binary_arg:-<download v${version_arg:-latest}-${DL_CHANNEL} from GitHub Releases>}
- Runtime:   ${CONTAINER_CMD} ($($CONTAINER_CMD --version 2>&1 | head -1))
+ Runtime:   ${WS_ENGINE} ($(ws_ctr --version 2>&1 | head -1))
  Workspace: ${workspace}
 EOF
 
@@ -232,9 +207,10 @@ WORKDIR /build
 DOCKERFILE_END
 
 section "Building image ${IMG}"
-$CONTAINER_CMD build -t "$IMG" -f "${img_ctx}/Dockerfile" "$img_ctx" || \
-  abort "Container image build failed (see above; mirror or network). No verdict."
-log_success "Image built: ${IMG}"
+ws_track_image "$IMG"
+ws_ctr build -t "$IMG" -f "${img_ctx}/Dockerfile" "$img_ctx" || \
+  abort "Container image build failed (see above; mirror or network)."
+ws_ok "Image built: ${IMG}"
 
 if [[ "$NEED_DOWNLOAD" -eq 1 ]]; then
   banner "PHASE A: DOWNLOAD AND AUTHENTICATE p.cash.apk"
@@ -270,9 +246,9 @@ echo "Authenticated: ${tag} p.cash.apk, key ${FPR}"
 FETCH_END
   crun -e "REPO=${REPO_URL}" -e "VER=${version_arg}" -e "CH=${DL_CHANNEL}" -e "FPR=${GPG_FPR}" -e GITHUB_TOKEN \
     --volume "${DL_DIR}:/output" --volume "${img_ctx}/fetch.sh:/fetch.sh:ro" "$IMG" bash /fetch.sh || \
-    abort "Could not download or authenticate the official p.cash.apk (key ${GPG_FPR}). No verdict."
+    abort "Could not download or authenticate the official p.cash.apk (key ${GPG_FPR})."
   binary_arg="${DL_DIR}/p.cash.apk"
-  log_success "Official p.cash.apk downloaded and GPG-verified"
+  ws_ok "Official p.cash.apk downloaded and GPG-verified"
 fi
 
 banner "PHASE 0: CLASSIFY INPUT, OFFICIAL METADATA"
@@ -354,19 +330,19 @@ META_END
 
 crun --volume "${binary_arg}:/in:ro" --volume "${OFFICIAL_DIR}:/stage" --volume "${META_DIR}:/output" \
   --volume "${img_ctx}/meta.sh:/meta.sh:ro" "$IMG" bash /meta.sh || \
-  abort "Input classification / metadata extraction failed (aapt2/apksigner). No verdict."
+  abort "Input classification / metadata extraction failed (aapt2/apksigner)."
 
 meta() { cat "${META_DIR}/$1.txt" 2>/dev/null || echo "${2:-}"; }
 KIND="$(meta kind unknown)"
 case "$KIND" in
   play|apk) ;;
-  lonebase)  die_invalid "--binary is a Play base.apk without the config splits its manifest requires. Pass the whole split set as one directory (one kind-9401 bundle)." ;;
-  lonesplit) die_invalid "--binary holds config split(s) without their base APK; a split alone cannot be verified. Pass the whole set as one directory." ;;
-  multibase) die_invalid "--binary holds more than one base APK." ;;
-  mixed)     die_invalid "--binary holds APKs of different packages or versionCodes." ;;
-  empty)     die_invalid "--binary directory is empty." ;;
-  notapk:*)  die_invalid "--binary holds non-APK file(s):${KIND#notapk:}" ;;
-  *)         abort "Input classification gave no result. No verdict." ;;
+  lonebase)  ws_invalid "--binary is a Play base.apk without the config splits its manifest requires. Pass the whole split set as one directory (one kind-9401 bundle)." ;;
+  lonesplit) ws_invalid "--binary holds config split(s) without their base APK; a split alone cannot be verified. Pass the whole set as one directory." ;;
+  multibase) ws_invalid "--binary holds more than one base APK." ;;
+  mixed)     ws_invalid "--binary holds APKs of different packages or versionCodes." ;;
+  empty)     ws_invalid "--binary directory is empty." ;;
+  notapk:*)  ws_invalid "--binary holds non-APK file(s):${KIND#notapk:}" ;;
+  *)         abort "Input classification gave no result." ;;
 esac
 pkg_id="$(meta pkg_name unknown)"
 wallet_version="$(meta version_name unknown)"
@@ -382,25 +358,26 @@ google_signals="$(meta google_signals none)"
 declare -a OFFICIAL_APKS=()
 while IFS= read -r f; do OFFICIAL_APKS+=("$f"); done < <(find "$OFFICIAL_DIR" -maxdepth 1 -name '*.apk' | sort)
 if [[ "$KIND" == play ]]; then apk_file="${OFFICIAL_DIR}/base.apk"; else apk_file="${OFFICIAL_DIR}/p.cash.apk"; fi
-app_hash="$(sha256of "$apk_file")"
+app_hash="$(ws_sha256 "$apk_file")"
+HASHES=(); [[ "$NEED_DOWNLOAD" -eq 0 ]] || HASHES=("$app_hash")   # YAML hashes: --version runs only
 
-[[ "$pkg_id" == "$APP_ID" ]] || die_invalid "APK package name mismatch: expected ${APP_ID}, got ${pkg_id}"
-log_success "Package name verified: ${pkg_id}"
+[[ "$pkg_id" == "$APP_ID" ]] || ws_invalid "APK package name mismatch: expected ${APP_ID}, got ${pkg_id}"
+ws_ok "Package name verified: ${pkg_id}"
 if [[ -n "$want_abi" ]]; then
-  [[ ",$(meta abis)," == *",${want_abi},"* ]] || die_invalid "--arch ${want_abi}: the official artifact carries '$(meta abis)'"
-  log_success "--arch ${want_abi} is in the official artifact"
+  [[ ",$(meta abis)," == *",${want_abi},"* ]] || ws_invalid "--arch ${want_abi}: the official artifact carries '$(meta abis)'"
+  ws_ok "--arch ${want_abi} is in the official artifact"
 fi
-[[ -n "$wallet_version" && "$wallet_version" != "unknown" ]] || die_invalid "Could not read versionName from the APK"
-log_success "Version: $wallet_version (versionCode $version_code)"
-log_info    "Signer SHA-256:   ${signer}"
-log_info    "$(basename "$apk_file") SHA-256: ${app_hash}"
+[[ -n "$wallet_version" && "$wallet_version" != "unknown" ]] || ws_invalid "Could not read versionName from the APK"
+ws_ok "Version: $wallet_version (versionCode $version_code)"
+ws_info    "Signer SHA-256:   ${signer}"
+ws_info    "$(basename "$apk_file") SHA-256: ${app_hash}"
 [[ -n "$version_arg" && "$version_arg" != "$wallet_version" ]] && \
-  log_warn "--version was '${version_arg}' but the APK reports '$wallet_version'; using the binary's value"
+  ws_warn "--version was '${version_arg}' but the APK reports '$wallet_version'; using the binary's value"
 
 section "Input kind and lineage"
 GRADLE_FLAGS=""; FLAG_WHY=""
 if [[ "$KIND" == play ]]; then
-  [[ "$has_firebase" == "1" ]] || die_invalid "Play split set without any Google/Firebase signal: not the master build Play ships. Check provenance."
+  [[ "$has_firebase" == "1" ]] || ws_invalid "Play split set without any Google/Firebase signal: not the master build Play ships. Check provenance."
   LINEAGE="master"; CHANNEL="google-play (split set, ${#OFFICIAL_APKS[@]} APKs)"; TAG="v${wallet_version}-google"
   TASK=":app:bundleRelease"
 elif [[ "$has_firebase" == "1" ]]; then
@@ -414,9 +391,9 @@ if [[ "$KIND" == apk && "$LINEAGE" == master && "$has_baseline" == "0" ]]; then
   GRADLE_FLAGS="-Pfdroid=true"; FLAG_WHY="official APK has no assets/dexopt/baseline.prof"
 fi
 case "$git_hash" in
-  *-dirty)  log_warn "GIT_HASH ends in -dirty: the vendor built from uncommitted changes." ;;
-  *-fdroid) [[ "$LINEAGE" == master ]] && log_warn "GIT_HASH ends in -fdroid (branch f-droid), but Firebase is present." ;;
-  ?*)       [[ "$LINEAGE" == f-droid ]] && log_warn "GIT_HASH lacks -fdroid, but Firebase is absent." ;;
+  *-dirty)  ws_warn "GIT_HASH ends in -dirty: the vendor built from uncommitted changes." ;;
+  *-fdroid) [[ "$LINEAGE" == master ]] && ws_warn "GIT_HASH ends in -fdroid (branch f-droid), but Firebase is present." ;;
+  ?*)       [[ "$LINEAGE" == f-droid ]] && ws_warn "GIT_HASH lacks -fdroid, but Firebase is absent." ;;
 esac
 cat <<EOF
  Input:     ${KIND} -> ${CHANNEL}, lineage/branch ${LINEAGE}
@@ -436,7 +413,7 @@ else
 fi
 echo "  Revision: ${build_rev:-<resolved in container>}   source: ${rev_source}"
 [[ -n "$vcs_revision" && -z "$git_hash" ]] && \
-  log_warn "No GIT_HASH literal for ${vcs_revision:0:10} in the official dex; expect classes.dex to differ by that string."
+  ws_warn "No GIT_HASH literal for ${vcs_revision:0:10} in the official dex; expect classes.dex to differ by that string."
 
 banner "PHASE 1: BUILD FROM SOURCE"
 
@@ -444,8 +421,8 @@ cat > "${img_ctx}/build.sh" <<'BUILD_END'
 #!/bin/bash
 set -uo pipefail
 unset FIREBASE_DEV_KEYSTORE_PATH FIREBASE_DEV_STORE_PASSWORD FIREBASE_DEV_KEY_ALIAS FIREBASE_DEV_KEY_PASSWORD BUILD_NUMBER
-export GRADLE_USER_HOME=/tmp/gradle-home
-mkdir -p "$GRADLE_USER_HOME"
+export GRADLE_USER_HOME=/gradle-home
+[[ -z "$(ls -A "$GRADLE_USER_HOME")" ]] || { echo "FATAL: the Gradle cache is not empty"; exit 8; }
 
 echo "=== Clone ${REPO_URL} === $(date)"
 SRC=/build/pcash-wallet-android
@@ -523,8 +500,6 @@ tail -60 /output/gradle-build.log
 if [[ $rc -ne 0 ]]; then
   L=/output/gradle-build.log
   (( rc >= 128 )) && { echo "FATAL: gradle killed by signal $((rc - 128))"; exit 6; }
-  grep -qE 'No space left on device|java\.lang\.OutOfMemoryError|daemon disappeared unexpectedly|exit value 137' "$L" && { echo "FATAL: gradle ran out of memory or disk"; exit 6; }
-  grep -qE 'UnknownHostException|Temporary failure in name resolution|Connection (timed out|reset)|Read timed out|Could not (GET|HEAD) .https?://' "$L" && { echo "FATAL: gradle failed on the network"; exit 5; }
   echo "FATAL: gradle build failed (exit ${rc}) - full log at $L"; exit 3
 fi
 mkdir -p /output/built
@@ -570,49 +545,71 @@ grep -Eo 'https://jitpack\.io/[^ ]+\.(aar|jar|pom)' /output/gradle-build.log 2>/
 find "$GRADLE_USER_HOME/caches/modules-2/files-2.1" -path '*com.github.piratecash*' -name '*.aar' -print0 2>/dev/null \
   | xargs -0 -r sha256sum > /output/aar-hashes.txt 2>&1
 echo "JitPack URLs: $(wc -l < /output/jitpack-artifacts.txt), piratecash AARs: $(wc -l < /output/aar-hashes.txt)"
+if [[ -f /bl/ws-buildlock.sh ]]; then
+  echo "=== Build record: ws-buildlock (verdict unaffected) ==="
+  if echo "${BL_SHA}  /bl/ws-buildlock.sh" | sha256sum -c --quiet -; then
+    bash /bl/ws-buildlock.sh --out /lock --gradle-home "$GRADLE_USER_HOME" --src "$SRC" --app-id "$APP_ID" \
+      --version "$WANT_VNAME" --platform android --commit "$(git rev-parse HEAD)" > /output/build-lock.log 2>&1
+    echo "ws-buildlock exit $?"
+  else echo "ws-buildlock.sh altered after its check: skipped"; fi
+fi
 echo "=== Build complete $(date) ==="
 BUILD_END
 
 MODE=play; [[ "$KIND" == apk ]] && MODE=apk
+BL_ARGS=()
+if curl -fsSL --max-time 60 -o "${img_ctx}/ws-buildlock.sh" "https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/${BUILDLOCK_REV}/scripts/rb/ws-buildlock.sh" < /dev/null \
+   && [[ "$(ws_sha256 "${img_ctx}/ws-buildlock.sh")" == "$BUILDLOCK_SHA256" ]]; then
+  BL_ARGS=(--volume "${img_ctx}/ws-buildlock.sh:/bl/ws-buildlock.sh:ro")
+else ws_warn "build-lock skipped: no ws-buildlock.sh with sha256 ${BUILDLOCK_SHA256}."; fi
 section "Source build (30-90 min cold) - $(date)"
 crun -e "WS_DEVICE_SDK=${WS_DEVICE_SDK:-}" -e "WS_GIT_REVISION=${build_rev}" -e "REPO_URL=${REPO_URL}" \
   -e "MODE=${MODE}" -e "BRANCH=${LINEAGE}" -e "TAG=${TAG}" -e "TASK=${TASK}" -e "GFLAGS=${GRADLE_FLAGS}" \
-  -e "WANT_VNAME=${wallet_version}" -e "WANT_VCODE=${version_code}" \
-  --volume "$OFFICIAL_DIR:/official:ro" --volume "${BUILD_DIR}:/output" \
+  -e "WANT_VNAME=${wallet_version}" -e "WANT_VCODE=${version_code}" -e "APP_ID=${APP_ID}" -e "BL_SHA=${BUILDLOCK_SHA256}" \
+  --volume "$OFFICIAL_DIR:/official:ro" --volume "${BUILD_DIR}:/output" "${BL_ARGS[@]}" \
+  --volume "${GRADLE_DIR}:/gradle-home" --volume "${LOCK_DIR}:/lock" \
   --volume "${img_ctx}/build.sh:/build/build.sh:ro" \
   "$IMG" bash /build/build.sh 2>&1 | tee "${BUILD_DIR}/container-build.log"
 BUILD_RC=${PIPESTATUS[0]}
 
 if [[ $BUILD_RC -ne 0 ]]; then
-  # 3 = gradle failed: the only code that says something about the source.
+  # 3 = gradle failed: ftbfs only on a compiler or resource diagnostic (#1036), else no verdict.
   OFF="Official $(basename "$apk_file") SHA-256: ${app_hash}."
   case $BUILD_RC in
-    3) log_error "Source build failed. Log: ${BUILD_DIR}/gradle-build.log"
-       fail 1 "Source build failed for ${APP_ID} $wallet_version, ${CHANNEL}. $OFF" ;;
-    4) abort "No published source revision found (${rev_source}${build_rev:+: $build_rev}); nothing built. A finding, not a build result. No verdict. $OFF" ;;
-    5) abort "Clone or a download failed on the network. No verdict." ;;
-    6) abort "Build killed or out of memory/disk (raise MEM_LIMIT or free space). No verdict." ;;
-    *) abort "Build container failed outside the build (exit ${BUILD_RC}: checkout, tooling, runtime or stop). No verdict." ;;
+    3) kind="$(ws_gradle_failure_kind "${BUILD_DIR}/gradle-build.log")"
+       [[ "$kind" == source ]] || abort "Gradle failed (${kind}), not on a source diagnostic. Log: ${BUILD_DIR}/gradle-build.log."
+       ws_error "Source build failed. Log: ${BUILD_DIR}/gradle-build.log"
+       ws_write_yaml ftbfs "Source build failed for ${APP_ID} $wallet_version, ${CHANNEL}: $(grep -m1 -E '^e: |error:|AAPT: error' "${BUILD_DIR}/gradle-build.log" | cut -c1-200). $OFF" "${HASHES[@]}"
+       exit 1 ;;
+    4) abort "No published source revision found (${rev_source}${build_rev:+: $build_rev}); nothing built. A finding, not a build result $OFF" ;;
+    5) abort "Clone or a download failed on the network." ;;
+    6) abort "Build killed or out of memory/disk (raise MEM_LIMIT or free space)." ;;
+    *) abort "Build container failed outside the build (exit ${BUILD_RC}: checkout, tooling, runtime or stop)." ;;
   esac
 fi
-log_success "Source build finished"
+ws_ok "Source build finished"
+BUILD_LOCK_FILE=""; BL="${LOCK_DIR}/build-lock.json"
+bl_n="$(grep -c '"ecosystem": *"gradle"' "$BL" 2>/dev/null)"
+if [[ "${bl_n:-0}" -gt 0 ]]; then BUILD_LOCK_FILE="$BL"
+  ws_ok "build-lock.json: ${BL} (${bl_n} Gradle artifacts, sha256 $(ws_sha256 "$BL"))"
+else ws_warn "No usable build-lock.json (see ${BUILD_DIR}/build-lock.log)."; fi
 
 candidate_count="$(cat "${BUILD_DIR}/candidate-count.txt" 2>/dev/null || echo 1)"
 built_ref="$(cut -c1-10 "${BUILD_DIR}/commit.txt" 2>/dev/null)"
 built_agp="$(cat "${BUILD_DIR}/agp.txt" 2>/dev/null)"
 tag_info="$(cat "${BUILD_DIR}/tag.txt" 2>/dev/null || echo 'not recorded')"
 [[ "${candidate_count:-1}" -gt 1 ]] && \
-  log_warn "AMBIGUOUS: ${candidate_count} commits declare $wallet_version/$version_code; built the oldest (${built_ref})"
+  ws_warn "AMBIGUOUS: ${candidate_count} commits declare $wallet_version/$version_code; built the oldest (${built_ref})"
 if [[ -n "$official_agp" && -n "$built_agp" ]]; then
-  [[ "$official_agp" == "$built_agp" ]] && log_success "AGP cross-check: both use AGP ${built_agp}" \
-    || log_warn "AGP cross-check MISMATCH: official artifact built with AGP ${official_agp}, revision declares ${built_agp}"
+  [[ "$official_agp" == "$built_agp" ]] && ws_ok "AGP cross-check: both use AGP ${built_agp}" \
+    || ws_warn "AGP cross-check MISMATCH: official artifact built with AGP ${official_agp}, revision declares ${built_agp}"
 fi
 built_hash_expect="$(cat "${BUILD_DIR}/expected_git_hash.txt" 2>/dev/null)"
 if [[ -n "$git_hash" && -n "$built_hash_expect" ]]; then
-  [[ "${git_hash%%-*}" == "$built_hash_expect" ]] && log_success "Revision cross-check: official GIT_HASH matches the built commit (${built_hash_expect})" \
-    || log_warn "Revision cross-check MISMATCH: binary reports '${git_hash}', built commit is '${built_hash_expect}'"
+  [[ "${git_hash%%-*}" == "$built_hash_expect" ]] && ws_ok "Revision cross-check: official GIT_HASH matches the built commit (${built_hash_expect})" \
+    || ws_warn "Revision cross-check MISMATCH: binary reports '${git_hash}', built commit is '${built_hash_expect}'"
 fi
-log_info "Release tag: ${tag_info}"
+ws_info "Release tag: ${tag_info}"
 
 banner "PHASE 2: COMPARISON (per APK / per split)"
 
@@ -630,57 +627,6 @@ cfg_of() {
   s="${s#config.}"
   printf '%s' "${s:-base}"
 }
-
-# Evidence only: Crashlytics build_ids order is never accepted (Danny, 2026-11-03).
-cat > /tmp/cn.py <<'PYEOF'
-import sys, os, re, collections
-import xml.etree.ElementTree as ET
-B = 'com.google.firebase.crashlytics.build_ids_'
-N = (B + 'lib', B + 'arch', B + 'build_id')
-def die(m): print("REFUSED: " + m); sys.exit(1)
-def collect(root, sd):
- out = {}
- for dp, _, fs in os.walk(root):
-  for f in fs:
-   if not f.endswith('.xml'): continue
-   p = os.path.join(dp, f)
-   try: t = ET.parse(p)
-   except Exception as e: die("XML parse fail %s (%s): %s" % (p, sd, e))
-   for el in t.getroot().iter('string-array'):
-    nm = el.get('name')
-    if nm not in N: continue
-    if os.path.basename(dp) != 'values': die("qualified %s in %s (%s)" % (nm, dp, sd))
-    if nm in out: die("duplicate %s (%s)" % (nm, sd))
-    out[nm] = [p, t, el]
- return out
-def triples(o, sd):
- cols = []
- for nm in N:
-  if nm not in o: die("%s missing (%s)" % (nm, sd))
-  cols.append([(e.text or '').strip() for e in o[nm][2].findall('item')])
- L = len(cols[0])
- if L == 0: die("empty arrays (%s)" % sd)
- if any(len(c) != L for c in cols): die("lengths %s (%s)" % ([len(c) for c in cols], sd))
- t = list(zip(*cols))
- for lib, arch, bid in t:
-  if not (lib and arch and bid): die("empty field (%s)" % sd)
-  if not re.fullmatch(r'[0-9a-fA-F]+', bid): die("non-hex build_id %r (%s)" % (bid, sd))
- return t
-def canon(o, t):
- cols = list(zip(*sorted(t)))
- for i, nm in enumerate(N):
-  path, tree, el = o[nm]
-  for it in list(el.findall('item')): el.remove(it)
-  for v in cols[i]: ET.SubElement(el, 'item').text = v
-  tree.write(path, encoding='utf-8', xml_declaration=True)
-oo, bb = collect(sys.argv[1], 'off'), collect(sys.argv[2], 'blt')
-to, tb = triples(oo, 'off'), triples(bb, 'blt')
-if len(to) != len(tb): die("count %d off vs %d blt" % (len(to), len(tb)))
-co, cb = collections.Counter(to), collections.Counter(tb)
-if co != cb: die("multiset differs: %d off-only, %d blt-only" % (sum((co - cb).values()), sum((cb - co).values())))
-canon(oo, to); canon(bb, tb)
-print("%d build_ids triples both sides, Counter equal (multiplicity kept)" % len(to))
-PYEOF
 
 # Crashlytics mapping_file_id: a random ID per build since v0.60.1-google (mappingFileUploadEnabled).
 # Accepted ONLY as the sole decoded difference (Danny, 2026-10-12): one file, one line, 32 hex each side.
@@ -748,7 +694,7 @@ manifest_ok() {
 
 ARSC_CLASS=""
 arsc_ok() {
-  local o="$1" b="$2" c="$3" rd rd2
+  local o="$1" b="$2" c="$3" rd
   rm -rf /tmp/do /tmp/db
   for x in "o $o" "b $b"; do
     $APKTOOL d -f --no-src --no-debug-info --frame-path /tmp/afw -o "/tmp/d${x%% *}" "${x#* }" >/dev/null 2>&1 || { echo "      arsc: DECODE FAILED (${x%% *})"; return 1; }
@@ -766,16 +712,7 @@ arsc_ok() {
     return 0
   fi
   sed 's/^/      arsc: /' /tmp/mf.txt
-  if python3 /tmp/cn.py /tmp/do/res /tmp/db/res > /tmp/cn.txt 2>&1; then
-    sed 's/^/      arsc: evidence: /' /tmp/cn.txt
-    rd2="$(diff -r /tmp/do/res /tmp/db/res 2>/dev/null)"; printf '%s\n' "$rd2" > "/out/diff_resources_normalised_${c}.txt"
-    if [[ -z "$(tr -d '[:space:]' <<<"$rd2")" ]]; then echo "      arsc: only the build_ids order differs -> material"
-    elif python3 /tmp/mf.py /tmp/do/res /tmp/db/res >/dev/null 2>&1; then echo "      arsc: only the build_ids order and mapping_file_id differ -> material"
-    else echo "      arsc: other decoded changes remain -> material"; fi
-  else
-    sed 's/^/      arsc: /' /tmp/cn.txt
-    echo "      arsc: other decoded changes remain -> material"
-  fi
+  echo "      arsc: other decoded changes (Crashlytics build_ids order is never accepted), see diff_resources_decoded_${c}.txt"
   return 1
 }
 
@@ -856,8 +793,8 @@ crun --volume "$OFFICIAL_DIR:/official:ro" --volume "${BUILD_DIR}/built:/built:r
 CMP_RC=${PIPESTATUS[0]}
 
 if [[ $CMP_RC -ne 0 ]] || ! grep -q '^TOTALS' "${CMP_DIR}/summary.txt" 2>/dev/null; then
-  log_info "Comparison log: ${CMP_DIR}/comparison.log"
-  abort "Comparison stage failed (exit ${CMP_RC}); the build worked, so no ftbfs. No verdict."
+  ws_info "Comparison log: ${CMP_DIR}/comparison.log"
+  abort "Comparison stage failed (exit ${CMP_RC}); the build worked, so no ftbfs."
 fi
 
 read -r _ raw_total t_sign t_stamp t_mani t_arsc t_unacc t_missing < <(grep '^TOTALS' "${CMP_DIR}/summary.txt")
@@ -877,34 +814,24 @@ $(sed 's/^/   /' "${CMP_DIR}/summary.txt")
 EOF
 
 if [[ "$t_missing" -gt 0 ]]; then
-  log_warn "Verdict: not_reproducible -- ${t_missing} APK(s) present on only one side"
+  ws_warn "Verdict: not_reproducible -- ${t_missing} APK(s) present on only one side"
   VERDICT="not_reproducible"; EXIT_CODE=1
 elif [[ "$t_unacc" -eq 0 ]]; then
-  log_success "Verdict: reproducible -- zero unaccounted differences"
+  ws_ok "Verdict: reproducible -- zero unaccounted differences"
   VERDICT="reproducible"; EXIT_CODE=0
 else
-  log_warn "Verdict: not_reproducible -- ${t_unacc} unaccounted difference(s)"
+  ws_warn "Verdict: not_reproducible -- ${t_unacc} unaccounted difference(s)"
   VERDICT="not_reproducible"; EXIT_CODE=1
 fi
 if [[ "$KIND" == play ]]; then SIGNER_NOTE="Play App Signing's key, not the developer key"
 else SIGNER_NOTE="the key that signed this APK"; fi
 
+echo
+ws_results_block "$APP_ID" "$signer" "$wallet_version" "$version_code" "$VERDICT" "$app_hash" \
+  "$(cat "${BUILD_DIR}/commit.txt" 2>/dev/null || echo unknown)" \
+  "${raw_total} raw, ${t_acc} accepted, ${t_unacc} unaccounted, ${t_missing} unmatched
+tag:             ${tag_info}"
 cat <<EOF
-
-===== Begin Results =====
-appId:           ${APP_ID}
-signer:          ${signer}
-apkVersionName:  $wallet_version
-apkVersionCode:  $version_code
-verdict:         ${VERDICT}
-appHash:         ${app_hash}
-commit:          $(cat "${BUILD_DIR}/commit.txt" 2>/dev/null || echo unknown)
-scriptVersion:   $SCRIPT_VERSION
-scriptHash:      ${SCRIPT_HASH:-N/A}
-
-Diff:            ${raw_total} raw, ${t_acc} accepted, ${t_unacc} unaccounted, ${t_missing} unmatched
-tag:             ${tag_info}
-===== End Results =====
 
 channel:         ${CHANNEL}
 lineage:         ${LINEAGE} (signals: $google_signals)
@@ -917,10 +844,8 @@ depProvenance:   JitPack deps consumed as published binaries, not rebuilt from s
 
  Publish appHash: $(basename "$apk_file") as supplied/downloaded. Built hashes (comparison log)
  are never the official hash. signer is ${SIGNER_NOTE}.
+ build-lock.json (attach as output file): ${BUILD_LOCK_FILE:-none}
 EOF
 
-generate_yaml "${VERDICT}" "${CHANNEL}, ${LINEAGE} lineage detected from contents ($google_signals). Revision ${built_ref:-unknown} from ${rev_source}; tag ${tag_info}. Built ${TASK} ${GRADLE_FLAGS}${FLAG_WHY:+ (${FLAG_WHY})}. ${raw_total} raw difference(s), ${t_acc} earned exclusions: signing ${t_sign}, SourceStamp ${t_stamp}, Play manifest meta-data ${t_mani}, resources.arsc ${t_arsc} (accepted only if decoded res/ is identical or the random Crashlytics mapping_file_id is its sole difference, approved by Danny 2026-10-12; that ID on ${t_mfid} APK(s)). Crashlytics build_ids order is never accepted. ${t_unacc} unaccounted, ${t_missing} unmatched; the verdict is judged on these alone. Official $(basename "$apk_file") SHA-256 ${app_hash}. JitPack deps were consumed as published binaries, not rebuilt from source."
-
-echo ""
-echo "Exit code: ${EXIT_CODE}"
+ws_write_yaml "${VERDICT}" "${CHANNEL}, ${LINEAGE} lineage detected from contents ($google_signals). Revision ${built_ref:-unknown} from ${rev_source}; tag ${tag_info}. Built ${TASK} ${GRADLE_FLAGS}${FLAG_WHY:+ (${FLAG_WHY})}. ${raw_total} raw difference(s), ${t_acc} earned exclusions: signing ${t_sign}, SourceStamp ${t_stamp}, Play manifest meta-data ${t_mani}, resources.arsc ${t_arsc} (only if decoded res/ is identical or differs only by the random Crashlytics mapping_file_id, Danny 2026-10-12; that ID on ${t_mfid} APK(s)). ${t_unacc} unaccounted, ${t_missing} unmatched; the verdict is judged on these alone. Official $(basename "$apk_file") SHA-256 ${app_hash}. JitPack deps were consumed as published binaries, not rebuilt from source." "${HASHES[@]}"
 exit "${EXIT_CODE}"
