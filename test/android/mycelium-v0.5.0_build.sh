@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# mycelium-v0.4.0_build.sh - Mycelium Bitcoin Wallet (com.mycelium.wallet) Android reproducible build verification
-# Version:          v0.4.0
+# mycelium-v0.5.0_build.sh - Mycelium Bitcoin Wallet (com.mycelium.wallet) Android reproducible build verification
+# Version:          v0.5.0
 # Organization:     WalletScrutiny.com
 # Last modified by: Carol (Buzz), Claude Code for Danny
 # Last modified on: 2026-12-22
@@ -12,14 +12,15 @@
 #   download mycelium.com's current APK): app ID, version, signer, ABIs, before any build. 2 build
 #   upstream's builder image (ubuntu 22.04 by digest, Ubuntu snapshot with retries, checksummed SDK tools).
 #   3 clone tag v<versionName>, check committed binaries (C11), Gradle :mbw:assembleProdnetRelease with a
-#   fresh Gradle cache in the workspace (disorderfs under rootless podman). 4 ws-buildlock writes
+#   fresh Gradle cache in the workspace (disorderfs under rootless podman). 3b rebuild the committed
+#   libs/netcipher-2.2.1.jar from NetCipher's source and compare its sha256 (C11). 4 ws-buildlock writes
 #   build-lock/build-lock.json (#1000), checked, verdict unaffected. 5 unzip and diff both APKs; decode
 #   resources.arsc with apktool if it differs. 6 results block + COMPARISON_RESULTS.yaml.
 #   Library ws-rb-core (#1023). A failure that says nothing about the source gives no verdict (#1036).
 # Changelog: script-notes/android/com.mycelium.wallet/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict (no YAML); 2 invalid input or no library; 130 stopped.
 
-SCRIPT_VERSION="v0.4.0"
+SCRIPT_VERSION="v0.5.0"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_NAME="$(basename -- "$SCRIPT_PATH")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
@@ -83,6 +84,12 @@ CURL_IMG="docker.io/curlimages/curl@sha256:935d9100e9ba842cdb060de42472c7ca90cfe
 # ws-buildlock 0.4.0 (#1000).
 BUILDLOCK_REV="0a995d9fa779ac6083b30a5269a689643d6b26b2"
 BUILDLOCK_SHA256="9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97"
+# C11: libs/netcipher-2.2.1.jar, rebuilt from NetCipher's libnetcipher/src (see that section).
+NC_JAR="libs/netcipher-2.2.1.jar" NC_REPO="https://gitlab.com/guardianproject/NetCipher.git"
+NC_COMMIT="04932be61fd9bb8f9abd916f5e114f9c24af19ac" NC_TREE="0504217b03a04ac1670b556695231f727f648bbc"
+NC_CORE_SHA="384f05dddec745390c0a0cc44c18292494759fdf1e07a28071a7095bb544c3f5"   # androidx core 1.10.0 .aar
+NC_ANNO_SHA="60b10b5ef5769b79570172e015b8159405c92f034ba88b9391a977589c9deb4e"   # androidx annotation-jvm 1.6.0
+PY_IMG="docker.io/library/python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534"
 # Gradle's wrapper checksum page holds this one (Gradle 6.5.1): proof it is the real list.
 GRADLE_KNOWN_WRAPPER="70239e6ca1f0d5e3b2808ef6d82390cf9ad58d3a3a0d271677a51d1b89475857"
 
@@ -394,9 +401,102 @@ while read -r h p; do
   if grep -qF "$h" "$GCS"; then ws_ok "${p}: in Gradle's published wrapper checksums"
   else ws_warn "${p} ${h}: NOT in Gradle's published wrapper checksums"; WRAP_BAD+="${p} "; fi
 done < <(grep -E ' (.*/)?gradle-wrapper\.jar$' "$W/build/committed.txt")
-# Ships in the app (mbw, mbwlib: implementation files(...)); not rebuilt from source yet: no 2.2.1 on Maven Central.
-NOT_REBUILT="$(grep -E ' libs/netcipher-[^/]*\.jar$' "$W/build/committed.txt" | awk '{print $2" "$1}')"
-[[ -z "$NOT_REBUILT" ]] || ws_warn "Committed and in the APK, not rebuilt from source: ${NOT_REBUILT}"
+# Other committed jars/aars under libs/ (the app's files(...) folder) have no rebuild here.
+NOT_REBUILT="$(grep -E ' libs/[^/]*\.(jar|aar)$' "$W/build/committed.txt" | grep -v " ${NC_JAR}\$" | awk '{print $2" "$1}')"
+[[ -z "$NOT_REBUILT" ]] || ws_warn "Committed under libs/, not rebuilt from source: ${NOT_REBUILT}"
+
+# libs/netcipher-2.2.1.jar ships in the APK (mbw, mbwlib: implementation files(...)), committed 2025-02-10 (e075c410).
+# NetCipher has no 2.2.1 release: the classes are libnetcipher/src at upstream 04932be (tree 0504217b, unchanged
+# through 4b1e7d3) plus a patch Mycelium never published, reconstructed from the jar's bytecode: support -> androidx
+# annotation imports, both registerReceiver calls -> ContextCompat.registerReceiver(..., RECEIVER_EXPORTED), and
+# blank lines that only move line numbers. javac -g, Java 8 target, as Gradle's Jar task. The zip's entry order and
+# timestamps are taken from the committed jar (build-machine metadata); every byte of content is rebuilt.
+NC_WANT="$(awk -v p="$NC_JAR" '$2==p{print $1}' "$W/build/committed.txt")" NC_GOT="" NC_DIFF=0 NC_CLS=""
+if [[ -n "$NC_WANT" ]]; then
+  ws_section "C11: REBUILD ${NC_JAR} FROM NETCIPHER SOURCE"
+  mkdir -p "$W/nc" || nov "Could not create $W/nc"
+  M="https://dl.google.com/android/maven2/androidx"
+  ws_dl "$M/core/core/1.10.0/core-1.10.0.aar" "$W/nc/core.aar" && [[ "$(ws_sha256 "$W/nc/core.aar")" == "$NC_CORE_SHA" ]] \
+    || nov "androidx core 1.10.0 (NetCipher's classpath) missing or not sha256 ${NC_CORE_SHA}"
+  ws_dl "$M/annotation/annotation-jvm/1.6.0/annotation-jvm-1.6.0.jar" "$W/nc/annotation.jar" && [[ "$(ws_sha256 "$W/nc/annotation.jar")" == "$NC_ANNO_SHA" ]] \
+    || nov "androidx annotation 1.6.0 (NetCipher's classpath) missing or not sha256 ${NC_ANNO_SHA}"
+  cat > "$W/ctx/nc.sh" <<'NC_END'
+#!/bin/bash
+set -uo pipefail
+cd /w/nc || exit 9
+git clone -q "$NC_REPO" src || exit 10
+cd src && git -c advice.detachedHead=false checkout -q "$NC_COMMIT" || exit 11
+[[ "$(git rev-parse HEAD:libnetcipher/src)" == "$NC_TREE" ]] || { echo "FATAL: libnetcipher/src is not tree $NC_TREE"; exit 11; }
+echo "NetCipher $(git log -1 --format='%H %ci %s')"
+cd libnetcipher/src/info/guardianproject/netcipher || exit 9
+O=proxy/OrbotHelper.java
+sed -i 's/^import android\.support\.annotation\./import androidx.annotation./' NetCipher.java client/StrongBuilderBase.java \
+  $O proxy/NetCipherURLStreamHandlerFactory.java proxy/SignatureUtils.java
+sed -i -e 's/context\.registerReceiver(orbotStatusReceiver,$/ContextCompat.registerReceiver(context, orbotStatusReceiver,/' \
+  -e 's/new IntentFilter(OrbotHelper\.ACTION_STATUS));$/new IntentFilter(OrbotHelper.ACTION_STATUS), ContextCompat.RECEIVER_EXPORTED);/' \
+  -e 's/context\.registerReceiver(orbotInstallReceiver, filter);$/ContextCompat.registerReceiver(context, orbotInstallReceiver, filter, ContextCompat.RECEIVER_EXPORTED);/' \
+  -e 's/^import androidx\.annotation\.Nullable;$/&\n\nimport androidx.core.content.ContextCompat;/' $O
+sed -i 's/^import androidx\.annotation\.[A-Za-z]*;$/&\n\n/' NetCipher.java client/StrongBuilderBase.java
+sed -i 's/^import androidx\.annotation\.[A-Za-z]*;$/&\n/' proxy/NetCipherURLStreamHandlerFactory.java proxy/SignatureUtils.java
+[[ "$(grep -c 'ContextCompat\.registerReceiver(context, orbot' $O)" == 2 && "$(grep -c 'RECEIVER_EXPORTED);$' $O)" == 2 ]] \
+  && ! grep -rq 'android\.support\.\|context\.registerReceiver' . || { echo "FATAL: the patch did not apply as expected"; exit 12; }
+git diff > /w/nc/patch.diff; git diff --stat
+cd /w/nc/src/libnetcipher/src || exit 9
+A="$ANDROID_HOME/platforms/android-34/android.jar"
+unzip -p /w/nc/core.aar classes.jar > /w/nc/core.jar || exit 9
+javac -version
+javac -g -source 8 -target 8 -nowarn -encoding UTF-8 -bootclasspath "$A" -cp "$A:/w/nc/core.jar:/w/nc/annotation.jar" \
+  -d /w/nc/classes $(find . -name '*.java') || exit 13
+mkdir -p /w/nc/committed && cd /w/nc/committed && unzip -qo "/w/src/$NC_JAR" || exit 9
+n=0 s=0
+while IFS= read -r f; do n=$((n + 1)); if cmp -s "$f" "/w/nc/classes/$f"; then s=$((s + 1)); else echo "class differs or missing: $f"; fi
+done < <(find . -name '*.class' | sed 's|^\./||' | sort)
+x="$(cd /w/nc/classes && find . -name '*.class' | sed 's|^\./||' | sort | comm -13 <(cd /w/nc/committed && find . -name '*.class' | sed 's|^\./||' | sort) -)"
+[[ -z "$x" ]] || echo "built only: $x"
+echo "$s of $n class files identical$([[ -z "$x" ]] || echo ", $(grep -c . <<< "$x") built only")" | tee /w/nc/classes.txt
+NC_END
+  cat > "$W/ctx/ncjar.py" <<'PY_END'
+# Zip the rebuilt classes like Gradle's Jar task: committed jar's entry order and timestamps, Unix modes, deflate,
+# UTF-8 name flag (0x800); MANIFEST.MF is Gradle's default. A class missing from the rebuild is left out.
+import os, struct, sys, zipfile
+src = zipfile.ZipFile(sys.argv[1]); out = zipfile.ZipFile(sys.argv[2], 'w')
+for e in src.infolist():
+    n = e.filename; d = n.endswith('/')
+    if n == 'META-INF/MANIFEST.MF': data = b'Manifest-Version: 1.0\r\n\r\n'
+    elif d: data = b''
+    elif os.path.isfile('/w/nc/classes/' + n): data = open('/w/nc/classes/' + n, 'rb').read()
+    else: print('not rebuilt: ' + n); continue
+    z = zipfile.ZipInfo(n, date_time=e.date_time); z.compress_type = zipfile.ZIP_DEFLATED
+    z.create_system = 3; z.create_version = 20; z.extract_version = 20
+    z.external_attr = ((0o40755 if d else 0o100644) << 16) | (0x10 if d else 0)
+    out.writestr(z, data)
+out.close()
+b = bytearray(open(sys.argv[2], 'rb').read())
+for sig, off in ((b'PK\x03\x04', 6), (b'PK\x01\x02', 8)):
+    i = b.find(sig)
+    while i != -1:
+        struct.pack_into('<H', b, i + off, struct.unpack_from('<H', b, i + off)[0] | 0x800); i = b.find(sig, i + 4)
+open(sys.argv[2], 'wb').write(b)
+PY_END
+  rc=0
+  ctr nc "$W/nc/nc.log" "${GC[@]}" -v "$W:/w" -v "$W/ctx/nc.sh:/nc.sh:ro" -e "NC_REPO=${NC_REPO}" -e "NC_COMMIT=${NC_COMMIT}" \
+    -e "NC_TREE=${NC_TREE}" -e "NC_JAR=${NC_JAR}" "$IMG" bash /nc.sh || rc=$?
+  case "$rc" in
+    0) ;;
+    10) nov "Clone of ${NC_REPO} failed (network). Log: $W/nc/nc.log" ;;
+    11) nov "NetCipher ${NC_COMMIT} or its source tree ${NC_TREE} is gone upstream. Log: $W/nc/nc.log" ;;
+    *)  nov "NetCipher rebuild failed outside the comparison (exit ${rc}: patch, javac or tooling). Log: $W/nc/nc.log" ;;
+  esac
+  pull "$PY_IMG"
+  ctr ncjar "$W/nc/jar.log" -v "$W:/w" -v "$W/ctx/ncjar.py:/ncjar.py:ro" "$PY_IMG" \
+    python3 /ncjar.py "/w/src/${NC_JAR}" /w/nc/netcipher-2.2.1.rebuilt.jar || nov "Zipping the rebuilt NetCipher classes failed. Log: $W/nc/jar.log"
+  NC_GOT="$(ws_sha256 "$W/nc/netcipher-2.2.1.rebuilt.jar")" NC_CLS="$(cat "$W/nc/classes.txt" 2>/dev/null)"
+  echo "  ${NC_JAR} source: NetCipher ${NC_COMMIT} (tree ${NC_TREE}) + reconstructed patch ($W/nc/patch.diff)"
+  echo "  committed (used by the build): ${NC_WANT}"
+  echo "  rebuilt:                       ${NC_GOT}   (${NC_CLS})"
+  if [[ "$NC_GOT" == "$NC_WANT" ]]; then ws_ok "${NC_JAR}: rebuilt jar is byte-identical"
+  else NC_DIFF=1; ws_warn "${NC_JAR}: rebuilt jar DIFFERS (C11 makes the verdict not_reproducible)"; fi
+fi
 
 ws_section "BUILD RECORD (ws-buildlock, verdict unaffected)"
 BL_SH="$W/ctx/ws-buildlock.sh" BL="$W/build-lock/build-lock.json"
@@ -476,12 +576,14 @@ fi
 
 ws_section "RESULT"
 WB="$(echo $WRAP_BAD)"
-if [[ "$CNT" -eq 0 && -z "$WB" ]]; then VERDICT=reproducible; EXIT_CODE=0; ws_ok "VERDICT: REPRODUCIBLE"
-else VERDICT=not_reproducible; EXIT_CODE=1; ws_warn "VERDICT: NOT REPRODUCIBLE (${CNT} counted difference(s), wrappers not in Gradle's list: ${WB:-none})"; fi
+if [[ "$CNT" -eq 0 && -z "$WB" && "$NC_DIFF" -eq 0 ]]; then VERDICT=reproducible; EXIT_CODE=0; ws_ok "VERDICT: REPRODUCIBLE"
+else VERDICT=not_reproducible; EXIT_CODE=1; ws_warn "VERDICT: NOT REPRODUCIBLE (${CNT} counted difference(s), wrappers not in Gradle's list: ${WB:-none}, netcipher jar differs: ${NC_DIFF})"; fi
 ws_diff_preview "$W/cmp/diff-counted.txt"
 D="raw=${RAW}, excluded=${EXCL} (official-only root META-INF signing files), counted=${CNT}"
 [[ -z "$ARSC_NOTE" ]] || D+=$'\n'"${ARSC_NOTE}"
 D+=$'\n'"C11: gradle-wrapper.jar outside Gradle's checksums: ${WB:-none}; not rebuilt: ${NOT_REBUILT:-none}"
+NC_LINE="${NC_JAR}: $([[ -z "$NC_WANT" ]] && echo "not in this tag" || echo "$([[ $NC_DIFF -eq 0 ]] && echo MATCH || echo DIFFERS), rebuilt from NetCipher ${NC_COMMIT:0:10} + reconstructed patch; ${NC_CLS}")"
+D+=$'\n'"C11: ${NC_LINE}"
 echo
 ws_results_block "$APP_ID" "$SIGNER" "$VNAME" "$VCODE" "$VERDICT" "$APP_HASH" "$COMMIT" "$D"$'\n'"tag: ${TAG_INFO}"
 cat <<EOF
@@ -498,5 +600,6 @@ Official APK: ${LBL}; sha256 ${APP_HASH}.
 Build: upstream's Dockerfile steps (ubuntu:22.04 by digest, apt snapshot ${APT_SNAPSHOT}, checksummed SDK tools), fresh Gradle cache; disorderfs: ${use_disorderfs}; Gradle :mbw:assembleProdnetRelease (fat APK).
 Compared the unzipped APKs: ${RAW} raw differences; not counted: ${EXCL} root META-INF signing files (*.SF, *.RSA, *.DSA, *.EC, MANIFEST.MF) present only in the official APK.${ARSC_NOTE:+ ${ARSC_NOTE}}
 Counted differences: ${CNT}.
-C11: gradle-wrapper.jar outside Gradle's published checksums: ${WB:-none}. Committed and in the APK, not rebuilt from source: ${NOT_REBUILT:-none}." "${HASHES[@]}"
+C11: gradle-wrapper.jar outside Gradle's published checksums: ${WB:-none}. Committed under libs/, not rebuilt: ${NOT_REBUILT:-none}.
+C11: ${NC_LINE}.${NC_WANT:+ Committed sha256 ${NC_WANT}, rebuilt ${NC_GOT}. NetCipher has no 2.2.1 release; the patch (androidx imports, ContextCompat.registerReceiver with RECEIVER_EXPORTED, blank lines) is reconstructed from the jar, Mycelium has not published it; zip entry order and timestamps come from the committed jar.}" "${HASHES[@]}"
 exit "$EXIT_CODE"
