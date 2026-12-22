@@ -599,7 +599,7 @@ SEOF
 }
 # BREEZ_API_KEY: Bitkit's CI sets it from a secret; the value is public in every release APK. From 3.2.1 R8
 # inlines BuildConfig, so take it from the dex string pool: the base64 X.509 cert whose DER length matches its
-# header and whose issuer names Breez. Exactly one such string, else no verdict (an empty key builds a wrong APK).
+# header and whose issuer names Breez. Two or more: no verdict; none: only for tags whose Gradle files lack the key.
 breez_key() {
     cat > "${WORK_DIR}/tools/breez.sh" <<'BEOF'
 d=$(mktemp -d); unzip -qq "$1" 'classes*.dex' -d "$d" || exit 1
@@ -609,8 +609,7 @@ grep -ahoE 'MII[A-Za-z0-9+/=]{100,}' "$d"/classes*.dex | sort -u | while read -r
     printf %s "$s" | base64 -d | grep -aq Breez && echo "$s"; done; true
 BEOF
     BREEZ_API_KEY="$(container_exec "bash tools/breez.sh '${OFFICIAL_BASE_APK#"${WORK_DIR}/"}'")" || ws_no_verdict "Reading BREEZ_API_KEY from the official APK failed."
-    [[ -n "${BREEZ_API_KEY}" && "${BREEZ_API_KEY}" =~ ^[A-Za-z0-9+/=]+$ ]] \
-        || ws_no_verdict "Not exactly one Breez certificate (BREEZ_API_KEY) in the official APK's dex."
+    [[ "${BREEZ_API_KEY}" =~ ^[A-Za-z0-9+/=]*$ ]] || ws_no_verdict "More than one Breez certificate (BREEZ_API_KEY) in the official APK's dex."
     export BREEZ_API_KEY
     ws_info "BREEZ_API_KEY from the official APK: ${#BREEZ_API_KEY} characters, sha256 $(printf '%s' "${BREEZ_API_KEY}" | sha256sum | cut -c1-16)"
 }
@@ -643,6 +642,7 @@ build() {
             git clone --branch '${GIT_TAG}' '${REPO_URL}' /workspace/app
             echo '[INFO] Clone complete.'
             cd /workspace/app
+            [ -n \"\${BREEZ_API_KEY}\" ] || ! git grep -q BREEZ_API_KEY -- '*.kts' || { echo '[ERROR] This tag builds with BREEZ_API_KEY; the official APK holds none.'; exit 91; }
             git rev-parse HEAD > /workspace/commit.txt
             echo '[INFO] Commit: '\$(cat /workspace/commit.txt)
             tag_type=\$(git cat-file -t 'refs/tags/${GIT_TAG}' 2>/dev/null || echo 'missing')
