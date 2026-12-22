@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
-# unstoppablewallet-v0.6.8_build.sh - Unstoppable Wallet (io.horizontalsystems.bankwallet) Android reproducible build verification
-# Version:          v0.6.8
+# unstoppablefdroid-v0.1.7_build.sh - Unstoppable Wallet, F-Droid build (io.horizontalsystems.bankwallet) reproducible build verification
+# Version:          v0.1.7
 # Last modified by: Claude Opus 5.5 for Danny Garcia
-# Last modified on: 2026-12-21
+# Last modified on: 2026-12-22
 # Organization:     WalletScrutiny.com
 # App ID:           io.horizontalsystems.bankwallet
 # Project:          https://github.com/horizontalsystems/unstoppable-wallet-android
 # Disclaimer: provided as-is, without warranty. Review before running. This is not a security audit.
-# Steps: read the official APK(s); in a container, clone tag <versionName>, build every Horizontal Systems
-#   dependency at the commit the version catalog pins (zodl Zcash SDK fork, Rust, from 0.53.4; an AAR
-#   unlike the wallet's pin is not_reproducible) into mavenLocal; no verdict if one still comes from JitPack.
-#   Build and compare every ZIP entry: Play split set split by split (bundleBaseRelease + bundletool);
-#   GitHub APK (google_play: assembleBaseRelease, github: assembleFdroidRelease); no --binary: both.
+# Steps: take --binary or download the F-Droid APK (signed by F-Droid's key); read fdroiddata's recipe
+#   for its versionCode and stop with no verdict unless it is the one reproduced here (commit = tag,
+#   subdir app, gradle fdroid, rm subscriptions-google-play, prebuild strips marketKit.sendStats).
+#   In a container, clone the tag and build every Horizontal Systems dependency from source at the
+#   commit the version catalog pins (incl. the zodl Zcash SDK fork, Rust, from 0.53.4) into mavenLocal;
+#   a rebuilt zodl AAR unlike the wallet's pin is not_reproducible; no verdict if the wallet still takes
+#   one from JitPack. Then apply the recipe, assembleFdroidRelease, compare every ZIP entry.
 #   Trusted, not rebuilt: zano-kit's prebuilt static libraries. ws-rb-core (#1023), build-lock (#1000).
 # Changelog: script-notes/android/io.horizontalsystems.bankwallet/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
 
-SCRIPT_NAME="unstoppablewallet-v0.6.8_build.sh"
-SCRIPT_VERSION="v0.6.8"
+SCRIPT_NAME="unstoppablefdroid-v0.1.7_build.sh"
+SCRIPT_VERSION="v0.1.7"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -79,19 +81,24 @@ ws_lib_load() {
 ws_lib_load
 
 APP_ID="io.horizontalsystems.bankwallet"
-UPSTREAM_SIGNER="c1899493e440489178b8748851b72cbed50c282aaa8c03ae236a4652f8c4f27b"   # GitHub + Play releases
-GHR="https://github.com/horizontalsystems/unstoppable-wallet-android"
+FDROID_SIGNER="b00b7be227901e1a673c365fee4f8da59d45d07ba459fc14367b8c51818404d9"   # F-Droid's key for this app (CN=FDroid)
+FD="https://f-droid.org"
+RECIPE_URL="https://gitlab.com/fdroid/fdroiddata/-/raw/master/metadata/${APP_ID}.yml"
 API="https://api.github.com/repos/horizontalsystems/unstoppable-wallet-android"
+# The recipe this script reproduces, besides commit = tag (fdroiddata keys, values joined).
+RECIPE_EXP="gradle=fdroid
+prebuild=sed -i -e '/marketKit.sendStats/d ' ../walletkit/src/main/java/io/horizontalsystems/walletkit/core/stats/StatsManager.kt
+rm=subscriptions-google-play
+subdir=app"
 # ws-buildlock 0.4.0 (#1000).
 BUILDLOCK_REV="0a995d9fa779ac6083b30a5269a689643d6b26b2"
 BUILDLOCK_SHA256="9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97"
 
-VERSION="" BINARY="" ARCH="" MODE="" W="" COMMIT="" SIG="" BLF="" BG_PID="" ZODL="" DEVICE_SDK="${WS_DEVICE_SDK:-36}"
-declare -a FLAVORS=() HASHES=()
-declare -A LABEL=()
+VERSION="" BINARY="" ARCH="" W="" COMMIT="" SIG="" BLF="" BG_PID="" ZODL=""
+declare -a HASHES=()
 
 nov() { ws_no_verdict "$1"; }   # runtime, network, tool or input problem: no YAML
-inv() { ws_invalid "$1"; }   # invalid parameters: exit 2, no YAML
+inv() { ws_invalid "$1"; }      # invalid parameters: exit 2, no YAML
 
 ws_refuse_root
 ws_install_traps
@@ -99,26 +106,24 @@ ws_install_traps
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --binary|--apk) ws_require_value "$1" "${2:-}"; BINARY="$2"; shift 2 ;;
-    --version) ws_require_value "$1" "${2:-}"; VERSION="${2#v}"; shift 2 ;;
-    --arch) ws_require_value "$1" "${2:-}"; ARCH="$2"; shift 2 ;;
-    --type) ws_require_value "$1" "${2:-}"; shift 2 ;;
-    --device-sdk) ws_require_value "$1" "${2:-}"; DEVICE_SDK="$2"; shift 2 ;;
-    -h|--help) echo "Usage: ${SCRIPT_NAME} [--binary <split-dir|apk>] [--version <v>] [--arch <abi>] [--type <t>] [--device-sdk <api>]"; exit 0 ;;
-    *) ws_unknown_arg "$1" "${2:-}"; shift "$WS_SHIFT" ;;
+    --version)      ws_require_value "$1" "${2:-}"; VERSION="${2#v}"; shift 2 ;;
+    --arch)         ws_require_value "$1" "${2:-}"; ARCH="$2"; shift 2 ;;
+    --type)         ws_require_value "$1" "${2:-}"; shift 2 ;;
+    -h|--help)      echo "Usage: ${SCRIPT_NAME} [--binary <F-Droid apk>] [--version <v>] [--arch <abi>] [--type <t>]"; exit 0 ;;
+    *)              ws_unknown_arg "$1" "${2:-}"; shift "$WS_SHIFT" ;;
   esac
 done
 [[ -n "$BINARY" || -n "$VERSION" ]] || inv "--binary or --version is required."
-[[ -z "$BINARY" || -e "$BINARY" ]] || inv "--binary not found: ${BINARY}"
+[[ -z "$BINARY" || -f "$BINARY" ]] || inv "--binary is not a file: ${BINARY} (F-Droid ships one APK per version)"
 [[ -z "$VERSION" || "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || inv "Unsupported version string: ${VERSION}"
-[[ "$DEVICE_SDK" =~ ^[0-9]+$ ]] && (( DEVICE_SDK >= 21 && DEVICE_SDK <= 99 )) || inv "Invalid --device-sdk (21-99): ${DEVICE_SDK}"
 case "$ARCH" in ""|arm64-v8a|armeabi-v7a|universal) ;; *) inv "Unsupported --arch ${ARCH} (the app ships arm64-v8a and armeabi-v7a)" ;; esac
 
 ws_results_init
 ws_engine
 CTR=(docker); [[ "$WS_ENGINE" != podman ]] || CTR=(podman --cgroup-manager=cgroupfs)
-ws_workspace unstoppable "${VERSION:-apk}"; W="$WS_WORKDIR"
+ws_workspace unstoppablefdroid "${VERSION:-apk}"; W="$WS_WORKDIR"
 mkdir -p "$W"/{official,built,cmp,ctx,gradle,wallet,build-lock}
-IMG="localhost/ws-unstoppable:${WS_RUN_ID}"
+IMG="localhost/ws-unstoppablefdroid:${WS_RUN_ID}"
 
 fetch() {  # fetch URL OUT [SHA256]: no verdict on failure or mismatch
   local got
@@ -140,18 +145,26 @@ big_rm() { chmod -R u+w -- "${W}/wallet" "${W}/gradle" 2>/dev/null; rm -rf -- "$
 # logged LOG CMD...: output to the terminal and LOG; the command's exit code, or 90 if LOG was not written.
 logged() {
   local l="$1" rc=0; shift
-  bg_wait bash -c 'l="$1"; shift; "$@" < /dev/null 2>&1 | tee "$l"; s=("${PIPESTATUS[@]}"); [[ ${s[1]} == 0 ]] || exit 90; exit "${s[0]}"' \
+  bg_wait bash -c 'trap "" TTOU; l="$1"; shift; "$@" < /dev/null 2>&1 | tee "$l"; s=("${PIPESTATUS[@]}"); [[ ${s[1]} == 0 ]] || exit 90; exit "${s[0]}"' \
     _ "$l" "$@" || rc=$?
   return $rc
 }
 ctr() {  # ctr STAGE LOG ARGS...: a named container (removed at exit) through logged
-  local n="unstoppable-${WS_RUN_ID}-$1" l="$2"; shift 2
+  local n="unstoppablefdroid-${WS_RUN_ID}-$1" l="$2"; shift 2
   ws_track_container "$n"
   logged "$l" "${CTR[@]}" run --rm --name "$n" "$@"
 }
-gh_assets() {  # gh_assets RELEASE_JSON: "<sha256> <name>" per asset with a published digest
-  tr -d ' \n' < "$1" | sed 's/{"url":"https:\/\/api\.github\.com\/repos\/[^"]*\/releases\/assets\//\n/g' \
-    | sed -nE 's/.*"name":"([^"]+)".*"digest":"sha256:([0-9a-f]{64})".*/\2 \1/p'
+# recipe CODE < YML: fdroiddata's build entry for versionCode CODE as sorted key=value lines
+recipe() {
+  awk -v c="$1" 'function fl(){ if (k != "") { gsub(/ +/, " ", v); sub(/ $/, "", v); r[k] = v }; k = "" }
+    function em(x){ fl(); if (r["versionCode"] == c) { for (x in r) print x "=" r[x]; f = 1 }; split("", r) }
+    /^[^ ]/ { if (b) em(); b = 0; next }
+    /^  - / { if (b) em(); b = 1; sub(/^  - /, "    ") }
+    !b { next }
+    /^    [A-Za-z]+:/ { fl(); k = $1; sub(/:$/, "", k); sub(/^ *[A-Za-z]+: */, ""); v = $0; next }
+    /^      - / { sub(/^ *- */, ""); v = (v == "" ? $0 : v "," $0); next }
+    /^      / { sub(/^ */, ""); v = v " " $0 }
+    END { if (b) em(); exit !f }' | sort
 }
 
 ws_section "BUILD IMAGE"
@@ -185,10 +198,8 @@ RUN yes | sdkmanager --licenses && \
     "ndk;27.0.12077973" \
     "cmake;3.22.1"
 
-ADD https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar /opt/bundletool.jar
 ADD https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar /opt/apktool.jar
-RUN echo "2d4ad908faea64047c1cc9cb747e6aa667c6ab192e09607bd16b67246a8cd6ae  /opt/bundletool.jar" | sha256sum -c - && \
-  echo "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423  /opt/apktool.jar" | sha256sum -c -
+RUN echo "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423  /opt/apktool.jar" | sha256sum -c -
 
 # rustup for zodl; JitPack paths
 ENV CARGO_HOME=/home/jitpack/.cargo RUSTUP_HOME=/home/jitpack/.rustup
@@ -208,77 +219,54 @@ b="$($A/aapt2 dump badging "$1" 2>/dev/null)"; p="$(printf '%s\n' "$b" | head -n
 g() { printf '%s\n' "$p" | sed -n "s/.* $1='\([^']*\)'.*/\1/p"; }
 n="$(printf '%s\n' "$p" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
 abi="$(printf '%s\n' "$b" | sed -n 's/^native-code: //p' | tr -d "'" | tr ' ' ',')"
-# "Signer #1" or rotated SDK-range labels; SourceStamp excluded.
+# "Signer #1" or rotated SDK-range labels
 s="$($A/apksigner verify --verbose --print-certs "$1" 2>/dev/null | sed -nE '/^Signer( #[0-9]+| \(minSdkVersion=[^)]*\)) certificate SHA-256 digest:/{s/.*digest: //;p;}' | sort -u | paste -sd, -)"
-u=0; unzip -l "$1" 2>/dev/null | grep -qE ' (res/xml/splits0\.xml|stamp-cert-sha256)$' && u=1
-echo "${n}|$(g versionName)|$(g versionCode)|$(g split)|${abi}|${s}|${u}"
+echo "${n}|$(g versionName)|$(g versionCode)|$(g split)|${abi}|${s}"
 EOF
-probe() {  # probe APK: pkg|versionName|versionCode|split|ABIs|signer|universal
+probe() {  # probe APK: pkg|versionName|versionCode|split|ABIs|signer
   local out
   out="$(ws_ctr run --rm -v "$(dirname "$1"):/a:ro" "$IMG" sh -c "$PROBE_SH" sh "/a/${1##*/}")" \
-    && out="$(printf '%s\n' "$out" | tail -n1)" && [[ "$out" == *'|'*'|'*'|'*'|'*'|'*'|'* ]] \
+    && out="$(printf '%s\n' "$out" | tail -n1)" && [[ "$out" == *'|'*'|'*'|'*'|'*'|'* ]] \
     || nov "Could not run the APK probe on ${1##*/}."
   printf '%s\n' "$out"
 }
 
-ws_section "OFFICIAL APK(S)"
+ws_section "OFFICIAL APK (F-Droid)"
+mkdir -p "$W/official/fdroid"; OFF="$W/official/fdroid/official.apk"
 if [[ -z "$BINARY" ]]; then
-  MODE=fat
-  fetch "$API/releases/tags/$VERSION" "$W/release.json"
-  for fl in base fdroid; do
-    a=github; [[ "$fl" == fdroid ]] || a=google_play; a="unstoppable_wallet_${a}_${VERSION}.apk"
-    want="$(gh_assets "$W/release.json" | awk -v n="$a" '$2==n{print $1}')"
-    [[ "$want" =~ ^[0-9a-f]{64}$ ]] || nov "Release ${VERSION} publishes no sha256 for ${a}."
-    mkdir -p "$W/official/$fl"
-    fetch "$GHR/releases/download/$VERSION/$a" "$W/official/$fl/official.apk" "$want"
-    FLAVORS+=("$fl") HASHES+=("$want"); LABEL[$fl]="$a (matches GitHub's sha256)"
-  done
-elif [[ -d "$BINARY" ]]; then
-  MODE=splits FLAVORS=(base); mkdir -p "$W/official/base"
-  for f in "$BINARY"/*.apk; do
-    b="${f##*/}"; [[ "$b" == base.apk || "$b" == split_config.*.apk ]] || inv "Unexpected APK in the split directory: $b"
-    cp -- "$f" "$W/official/base/" || nov "Could not copy $f"
-  done
-  [[ -f "$W/official/base/base.apk" ]] || inv "Split directory without base.apk: $BINARY"
-  [[ -n "$(ls "$W/official/base"/split_config.{arm64_v8a,armeabi_v7a,x86_64,x86}.apk 2>/dev/null)" ]] || inv "Split directory has no ABI split; pass the whole device-pulled set"
-  [[ -z "$ARCH" ]] || [[ -f "$W/official/base/split_config.${ARCH//-/_}.apk" ]] || inv "--arch $ARCH but the split set has no split_config.${ARCH//-/_}.apk"
-  LABEL[base]="Google Play split set ($(ls "$W/official/base" | wc -l) APKs)"
+  fetch "$FD/api/v1/packages/$APP_ID" "$W/fdroid-api.json"
+  code="$(tr -d ' \n' < "$W/fdroid-api.json" | tr '{' '\n' | grep -F "\"versionName\":\"${VERSION}\"" | grep -oE '"versionCode":[0-9]+' | grep -oE '[0-9]+' | head -1 || true)"
+  [[ -n "$code" ]] || inv "F-Droid does not serve ${VERSION} (see $W/fdroid-api.json)"
+  fetch "$FD/repo/${APP_ID}_${code}.apk" "$OFF"; ws_ok "Downloaded $FD/repo/${APP_ID}_${code}.apk"
 else
-  MODE=fat FLAVORS=(x); mkdir -p "$W/official/x"; cp -- "$BINARY" "$W/official/x/official.apk" || nov "Could not copy $BINARY"
+  cp -- "$BINARY" "$OFF" || nov "Could not copy $BINARY"
 fi
-
-LEAD="$W/official/${FLAVORS[0]}/official.apk"; [[ "$MODE" == fat ]] || LEAD="$W/official/base/base.apk"
-pl="$(probe "$LEAD")" || exit 1
-IFS='|' read -r PKG VNAME VCODE SPLIT ABIS SIGNER UNIV <<< "$pl"
+pl="$(probe "$OFF")" || exit 1
+IFS='|' read -r PKG VNAME VCODE SPLIT ABIS SIGNER <<< "$pl"
 [[ "$PKG" == "$APP_ID" ]] || inv "APK app ID is ${PKG:-unreadable}, not ${APP_ID}"
-[[ -n "$SIGNER" ]] || inv "${LEAD##*/}: no valid APK signature"
-if [[ "$MODE" == fat ]]; then
-  [[ -z "$SPLIT" ]] || inv "Single APK is the config split '${SPLIT}'; pass the whole split directory"
-  [[ -n "$ABIS" ]] || inv "Single APK has no native libraries (a lone Play base.apk); pass the whole split directory"
-  [[ -z "$ARCH" || "$ARCH" == universal || ",$ABIS," == *",$ARCH,"* ]] || inv "--arch ${ARCH} but the APK holds ${ABIS}"
-fi
-[[ "$VNAME" =~ ^[0-9.]+$ && "$VCODE" =~ ^[0-9]+$ ]] || nov "Could not read versionName/versionCode from ${LEAD##*/}"
+[[ -n "$SIGNER" ]] || inv "${BINARY:-the download}: no valid APK signature"
+[[ "$SIGNER" == "$FDROID_SIGNER" ]] || inv "APK signer ${SIGNER} is not F-Droid's key for this app; for GitHub or Play APKs use unstoppablewallet"
+[[ -z "$SPLIT" && -n "$ABIS" ]] || inv "Not a fat APK (split '${SPLIT}', ABIs '${ABIS}'); F-Droid ships one APK per version"
+[[ -z "$ARCH" || "$ARCH" == universal || ",$ABIS," == *",$ARCH,"* ]] || inv "--arch ${ARCH} but the APK holds ${ABIS}"
+[[ "$VNAME" =~ ^[0-9.]+$ && "$VCODE" =~ ^[0-9]+$ ]] || nov "Could not read versionName/versionCode from the APK"
 [[ -z "$VERSION" || "$VERSION" == "$VNAME" ]] || inv "--version ${VERSION} but the APK is ${VNAME}"
-VERSION="$VNAME" APP_HASH="$(ws_sha256 "$LEAD")"
-if [[ "${#FLAVORS[@]}" -eq 2 ]]; then
-  pl="$(probe "$W/official/fdroid/official.apk")" || exit 1
-  IFS='|' read -r p2 v2 c2 _ _ s2 _ <<< "$pl"
-  [[ "$p2|$v2|$c2|$s2" == "$PKG|$VNAME|$VCODE|$SIGNER" ]] || nov "The two GitHub APKs differ in app ID, version or signer"
+VERSION="$VNAME" APP_HASH="$(ws_sha256 "$OFF")"
+[[ -n "$BINARY" ]] || HASHES=("$APP_HASH")
+ws_ok "${VERSION} (${VCODE}), F-Droid signer, ABIs ${ABIS}, sha256 ${APP_HASH}"
+
+ws_section "FDROIDDATA RECIPE (versionCode ${VCODE})"
+fetch "$RECIPE_URL" "$W/fdroiddata.yml"
+R="$(recipe "$VCODE" < "$W/fdroiddata.yml")" || nov "fdroiddata has no build entry for versionCode ${VCODE} ($RECIPE_URL)"
+printf '%s\n' "$R" | tee "$W/recipe.txt"
+grep -qxF "versionName=${VNAME}" <<< "$R" || nov "fdroiddata's entry for ${VCODE} is not versionName ${VNAME}"
+FD_COMMIT="$(sed -n 's/^commit=//p' <<< "$R")"
+[[ "$FD_COMMIT" =~ ^[0-9a-f]{40}$ || "$FD_COMMIT" == "$VNAME" ]] || nov "fdroiddata's commit '${FD_COMMIT}' is neither a full commit nor tag ${VNAME}"
+got="$(grep -vE '^(versionName|versionCode|commit)=' <<< "$R")"
+if [[ "$got" != "$RECIPE_EXP" ]]; then
+  rd="$(diff <(printf '%s\n' "$RECIPE_EXP") <(printf '%s\n' "$got") || true)"; grep '^[<>]' <<< "$rd" || true
+  nov "fdroiddata's recipe for ${VCODE} differs from the one this script reproduces, in: $(sed -n 's/^[<>] \([A-Za-z]*\)=.*/\1/p' <<< "$rd" | sort -u | paste -sd, -) (< reproduced, > fdroiddata)"
 fi
-if [[ "${FLAVORS[0]}" == x ]]; then
-  ga=""; ws_dl "$API/releases/tags/$VERSION" "$W/release.json" && ga="$(gh_assets "$W/release.json" | awk -v h="$APP_HASH" '$1==h{print $2; exit}')"
-  case "$ga" in
-    *_google_play_*) fl=base ;;
-    *_github_*)      fl=fdroid ;;
-    "") [[ "$UNIV" != 1 ]] || inv "Single APK is a bundletool universal APK, not a GitHub release asset; pass the Play split directory"
-        [[ "$SIGNER" == "$UPSTREAM_SIGNER" ]] || inv "APK is neither a GitHub release asset nor upstream-signed (signer ${SIGNER}; F-Droid build? use unstoppablefdroid)"
-        fl=auto ;;
-    *) inv "Unrecognised GitHub release asset (neither google_play nor github): ${ga}" ;;
-  esac
-  mv "$W/official/x" "$W/official/$fl"; FLAVORS=("$fl")
-  LABEL[$fl]="${ga:+$ga (sha256 matches GitHub)}"; LABEL[$fl]="${LABEL[$fl]:-upstream-signed APK, not a GitHub asset; flavor from its DEX}"
-fi
-ws_ok "${VERSION} (${VCODE}), ${MODE}, signer ${SIGNER}, ABIs ${ABIS:-in splits}: ${FLAVORS[*]}"
+ws_ok "fdroiddata recipe matches; F-Droid built commit ${FD_COMMIT}"
 
 ws_section "SOURCE BUILD (tag ${VERSION}; every Horizontal Systems dependency from source; about 2 h)"
 sed "s/__WALLET_VERSION__/${VERSION}/g" > "$W/ctx/build.sh" <<'BUILD_SCRIPT_END'
@@ -326,8 +314,6 @@ local_hd() {
   sed -i -E "s/(com\\.github\\.horizontalsystems:hd-wallet-kit-android:)[^\"']+/\\1$HD_WALLET_VER/g" "$1"
 }
 
-pubm() { ./gradlew ":$1:publishToMavenLocal" --no-daemon; }   # pubm MODULE
-
 require_nonempty() { [[ -n "$2" ]] || { echo "ERROR: Could not derive $1 from wallet dependencies"; exit 1; }; }
 
 create_root_pom() {  # create_root_pom GROUP ARTIFACT VERSION SUBGROUP MODULE...: pom-only root over the modules
@@ -344,21 +330,13 @@ step "1: Clone all repos"
 
 git clone --depth 1 --branch __WALLET_VERSION__ "$GH/unstoppable-wallet-android.git" /build/wallet || exit 10
 git config --global safe.directory '*'
-WS_FLAVOR="${WS_FLAVOR:-base}"
-if [[ "$WS_FLAVOR" == auto ]]; then
-  kb=$(sed -nE 's/.*uswapApiKeyAndroid *= *"([^"]+)".*/\1/p' /build/wallet/app/build.gradle.kts | head -1)
-  kf=$(sed -nE 's/.*uswapApiKeyFdroid *= *"([^"]+)".*/\1/p' /build/wallet/app/build.gradle.kts | head -1)
-  mkdir -p /tmp/dx && unzip -qo -j /official/*.apk 'classes*.dex' -d /tmp/dx
-  hb=0; hf=0
-  [[ -n "$kb" ]] && hb=$(cat /tmp/dx/*.dex | grep -ac "$kb" || true)
-  [[ -n "$kf" ]] && hf=$(cat /tmp/dx/*.dex | grep -ac "$kf" || true)
-  if   (( hb > 0 && hf == 0 )); then WS_FLAVOR=base
-  elif (( hf > 0 && hb == 0 )); then WS_FLAVOR=fdroid
-  else echo "ERROR: flavor undetermined (DEX hits: base key $hb, fdroid key $hf)"; exit 64; fi
-  echo "Flavor by BuildConfig USWAP key literal in the official DEX: $WS_FLAVOR (base $hb, fdroid $hf)"
-fi
-echo "$WS_FLAVOR" > /output/flavor.txt
-[[ -f /build/wallet/gradle/libs.versions.toml ]] || { echo "ERROR: no gradle/libs.versions.toml (wallet < 0.48.0 is not supported)"; exit 1; }
+hc=$(git -C /build/wallet rev-parse HEAD); echo "Tag __WALLET_VERSION__ is $hc; fdroiddata built ${WS_FD_COMMIT}"
+echo "$hc" > /output/commit.txt
+tt=$(git -C /build/wallet cat-file -t __WALLET_VERSION__ 2>/dev/null || echo unknown)
+[[ "$tt" == tag ]] && tt="annotated (its signature is not checked)" || tt="lightweight, so it carries no signature"
+echo "Tag __WALLET_VERSION__: $tt" > /output/git-tag-verify.txt
+[[ "$WS_FD_COMMIT" == __WALLET_VERSION__ || "$WS_FD_COMMIT" == "$hc" ]] || exit 69
+grep -qs zano-kit-android /build/wallet/gradle/libs.versions.toml || { echo "ERROR: no zano-kit in gradle/libs.versions.toml (wallet < 0.49.0 is not supported)"; exit 1; }
 src_vn=$(sed -nE 's/^\s*versionName = "([^"]+)".*/\1/p' /build/wallet/app/build.gradle.kts | head -1)
 src_vc=$(sed -nE 's/^\s*versionCode = ([0-9]+).*/\1/p' /build/wallet/app/build.gradle.kts | head -1)
 echo "Tag __WALLET_VERSION__ source: versionName=$src_vn versionCode=$src_vc | official APK: ${WS_VERSION_NAME:-?} / ${WS_VERSION_CODE:-?}"
@@ -372,13 +350,21 @@ platform_dir=$(find "$ANDROID_HOME/platforms" -maxdepth 1 -type d \
 [[ -n "$platform_dir" ]] || { echo "ERROR: compileSdk ${compile_sdk} not installed under $ANDROID_HOME/platforms"; exit 1; }
 echo "Compile SDK ${compile_sdk} present: ${platform_dir}"
 
-# optional: hd-wallet (else from a kit), thorchain, xrp >= 0.52.0, near >= 0.53.0, zodl >= 0.53.4
-for kv in MONERO:monero-kit-android STELLAR:stellar-kit-android TON:ton-kit-android BITCOIN:bitcoin-kit-android \
-  ETHEREUM:ethereum-kit-android FEERATE:blockchain-fee-rate-kit-android MARKET:market-kit-android SOLANA:solana-kit-android \
-  TRON:tron-kit-android ZANO:zano-kit-android HD_WALLET:hd-wallet-kit-android THORCHAIN:thorchain-kit-android XRP:xrp-android \
-  NEAR:near-android-kit ZODL:zodl-android-wallet-sdk:zcash-android-sdk; do
-  printf -v "${kv%%:*}_VER" %s "$(extract_wallet_hs_version "${kv#*:}")"
-done
+MONERO_VER=$(extract_wallet_hs_version "monero-kit-android")
+STELLAR_VER=$(extract_wallet_hs_version "stellar-kit-android")
+TON_VER=$(extract_wallet_hs_version "ton-kit-android")
+BITCOIN_VER=$(extract_wallet_hs_version "bitcoin-kit-android")
+ETHEREUM_VER=$(extract_wallet_hs_version "ethereum-kit-android")
+FEERATE_VER=$(extract_wallet_hs_version "blockchain-fee-rate-kit-android")
+MARKET_VER=$(extract_wallet_hs_version "market-kit-android")
+SOLANA_VER=$(extract_wallet_hs_version "solana-kit-android")
+TRON_VER=$(extract_wallet_hs_version "tron-kit-android")
+ZANO_VER=$(extract_wallet_hs_version "zano-kit-android")
+HD_WALLET_VER=$(extract_wallet_hs_version "hd-wallet-kit-android" || true)
+THORCHAIN_VER=$(extract_wallet_hs_version "thorchain-kit-android" || true)
+XRP_VER=$(extract_wallet_hs_version "xrp-android" || true)   # wallet >= 0.52.0
+NEAR_VER=$(extract_wallet_hs_version "near-android-kit" || true)   # wallet >= 0.53.0
+ZODL_VER=$(extract_wallet_hs_version "zodl-android-wallet-sdk:zcash-android-sdk" || true)   # wallet >= 0.53.4
 
 for kv in monero:$MONERO_VER stellar:$STELLAR_VER ton:$TON_VER bitcoin:$BITCOIN_VER ethereum:$ETHEREUM_VER \
       blockchain-fee-rate:$FEERATE_VER market:$MARKET_VER solana:$SOLANA_VER tron:$TRON_VER zano:$ZANO_VER; do
@@ -386,7 +372,12 @@ for kv in monero:$MONERO_VER stellar:$STELLAR_VER ton:$TON_VER bitcoin:$BITCOIN_
 done
 echo "HS versions from the wallet's version catalog (empty: not used, or hd-wallet from a kit):"; set | grep -E '^[A-Z_]+_VER=' 
 
-for d in ton-kit-android:$TON_VER stellar-kit-android:$STELLAR_VER market-kit-android:$MARKET_VER blockchain-fee-rate-kit-android:$FEERATE_VER solana-kit-android:$SOLANA_VER zano-kit-android:$ZANO_VER; do clone_at_commit "$GH/${d%%:*}.git" "${d#*:}" "/build/deps/${d%%:*}"; done
+clone_at_commit "$GH/ton-kit-android.git"                     "$TON_VER"      /build/deps/ton-kit-android
+clone_at_commit "$GH/stellar-kit-android.git"                 "$STELLAR_VER"  /build/deps/stellar-kit-android
+clone_at_commit "$GH/market-kit-android.git"                  "$MARKET_VER"   /build/deps/market-kit-android
+clone_at_commit "$GH/blockchain-fee-rate-kit-android.git"     "$FEERATE_VER"  /build/deps/blockchain-fee-rate-kit-android
+clone_at_commit "$GH/solana-kit-android.git"                  "$SOLANA_VER"   /build/deps/solana-kit-android
+clone_at_commit "$GH/zano-kit-android.git"                    "$ZANO_VER"     /build/deps/zano-kit-android
 if [[ -n "$ZODL_VER" ]]; then   # recipe: its jitpack.yml
   step "1z: zodl-android-wallet-sdk"
   clone_at_commit "$GH/zodl-android-wallet-sdk.git" "$ZODL_VER" /home/jitpack/build
@@ -413,8 +404,10 @@ if [[ -n "$ZODL_VER" ]]; then   # recipe: its jitpack.yml
   cd /; mv /home/jitpack/build /build/deps/zodl-android-wallet-sdk
 fi
 
-clone_at_commit "$GH/bitcoin-kit-android.git" "$BITCOIN_VER" /home/jitpack/build
-for d in ethereum-kit-android:$ETHEREUM_VER tron-kit-android:$TRON_VER monero-kit-android:$MONERO_VER; do clone_at_commit "$GH/${d%%:*}.git" "${d#*:}" "/build/deps/${d%%:*}"; done
+clone_at_commit "$GH/bitcoin-kit-android.git"                 "$BITCOIN_VER"  /home/jitpack/build
+clone_at_commit "$GH/ethereum-kit-android.git"                "$ETHEREUM_VER" /build/deps/ethereum-kit-android
+clone_at_commit "$GH/tron-kit-android.git"                    "$TRON_VER"     /build/deps/tron-kit-android
+clone_at_commit "$GH/monero-kit-android.git"                  "$MONERO_VER"   /build/deps/monero-kit-android
 [[ -z "$THORCHAIN_VER" ]] || clone_at_commit "$GH/thorchain-kit-android.git" "$THORCHAIN_VER" /build/deps/thorchain-kit-android
 [[ -z "$XRP_VER" ]] || clone_at_commit "$GH/xrp-kit-android.git" "$XRP_VER" /build/deps/xrp-kit-android
 [[ -z "$NEAR_VER" ]] || clone_at_commit "$GH/near-android-kit.git" "$NEAR_VER" /build/deps/near-android-kit
@@ -426,6 +419,7 @@ done
 require_nonempty "hd-wallet-kit-android version" "$HD_WALLET_VER"
 echo "  hd-wallet-kit-android (resolved direct or dependency pin): $HD_WALLET_VER"
 clone_at_commit "$GH/hd-wallet-kit-android.git" "$HD_WALLET_VER" /build/deps/hd-wallet-kit-android
+
 
 step "2: hd-wallet-kit-android (Java 8)"
 export JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64
@@ -444,7 +438,7 @@ java -version
 step "4a: ton-kit-android"
 cd /build/deps/ton-kit-android
 pubc tonkit/build.gradle com.github.horizontalsystems "$TON_VER" ton-kit-android
-pubm tonkit
+./gradlew :tonkit:publishToMavenLocal --no-daemon
 
 if [[ -n "$THORCHAIN_VER" ]]; then
   step "4b: thorchain-kit-android"
@@ -454,41 +448,41 @@ if [[ -n "$THORCHAIN_VER" ]]; then
     sed -i "/artifactId = 'thorchain-kit-android'/{n;s/version = '[^']*'/version = '$THORCHAIN_VER'/;}" thorchainkit/build.gradle
   else pubc thorchainkit/build.gradle com.github.horizontalsystems "$THORCHAIN_VER" thorchain-kit-android; fi
   grep -qE "version = [\"']$THORCHAIN_VER" thorchainkit/build.gradle || { echo "ERROR: thorchain-kit version not set"; exit 1; }
-  pubm thorchainkit
+  ./gradlew :thorchainkit:publishToMavenLocal --no-daemon
 fi
 
 step "4c: stellar-kit-android"
 cd /build/deps/stellar-kit-android
 ensure_pub stellarkit/build.gradle stellar-kit-android "$STELLAR_VER"
-pubm stellarkit
+./gradlew :stellarkit:publishToMavenLocal --no-daemon
 
 step "4d: market-kit-android"
 cd /build/deps/market-kit-android
 sed -i "s/version = '1.0.0'/version = '$MARKET_VER'/" marketkit/build.gradle
-pubm marketkit
+./gradlew :marketkit:publishToMavenLocal --no-daemon
 
 step "4e: blockchain-fee-rate-kit-android"
 cd /build/deps/blockchain-fee-rate-kit-android
 sed -i "s/artifactId = 'feeratekit'/artifactId = 'blockchain-fee-rate-kit-android'/" feeratekit/build.gradle
 sed -i "s/version = '1.0.0'/version = '$FEERATE_VER'/" feeratekit/build.gradle
-pubm feeratekit
+./gradlew :feeratekit:publishToMavenLocal --no-daemon
 
 step "4f: solana-kit-android"
 cd /build/deps/solana-kit-android
 sed -i "s/version = '1.0.0'/version = '$SOLANA_VER'/" solanakit/build.gradle
-pubm solanakit
+./gradlew :solanakit:publishToMavenLocal --no-daemon
 
 step "4g: zano-kit-android"
 cd /build/deps/zano-kit-android
 ensure_pub zanokit/build.gradle zano-kit-android "$ZANO_VER" sv   # AGP 8.11.1
-pubm zanokit
+./gradlew :zanokit:publishToMavenLocal --no-daemon
 
 if [[ -n "$XRP_VER" ]]; then
   step "4h: xrp-kit-android"
   cd /build/deps/xrp-kit-android
   local_hd xrpkit/build.gradle
   ensure_pub xrpkit/build.gradle xrp-android "$XRP_VER"
-  pubm xrpkit
+  ./gradlew :xrpkit:publishToMavenLocal --no-daemon
 fi
 
 if [[ -n "$NEAR_VER" ]]; then
@@ -496,81 +490,59 @@ if [[ -n "$NEAR_VER" ]]; then
   cd /build/deps/near-android-kit
   local_hd nearkit/build.gradle
   ensure_pub nearkit/build.gradle near-android-kit "$NEAR_VER"
-  pubm nearkit
+  ./gradlew :nearkit:publishToMavenLocal --no-daemon
 fi
 
-# kit_multi DIR ARTIFACT VERSION MODULE...: pin hd-wallet, set coordinates, publish, pom-only root
-kit_multi() {
-  local a="$2" v="$3" g="com.github.horizontalsystems.$2" m; cd "$1"; shift 3
-  sed -i '/maven.*jitpack/i\        mavenLocal()' build.gradle
-  for m in "$@"; do
-    sed -i -E "s/(com\\.github\\.horizontalsystems:hd-wallet-kit-android:)[^\"']+/\1$HD_WALLET_VER/g" "$m/build.gradle" 2>/dev/null || true
-    pubc "$m/build.gradle" "$g" "$v"
-  done
-  ./gradlew publishToMavenLocal --no-daemon
-  create_root_pom com.github.horizontalsystems "$a" "$v" "$g" "$@"
-}
-
 step "5a: bitcoin-kit-android"
-kit_multi /home/jitpack/build bitcoin-kit-android "$BITCOIN_VER" bitcoincore bitcoinkit bitcoincashkit dashkit ecashkit hodler litecoinkit
+cd /home/jitpack/build
+sed -i '/maven.*jitpack/i\        mavenLocal()' build.gradle
+for module in bitcoincore bitcoinkit bitcoincashkit dashkit ecashkit hodler litecoinkit; do
+  sed -i -E "s/(com\\.github\\.horizontalsystems:hd-wallet-kit-android:)[^\"']+/\1$HD_WALLET_VER/g" "$module/build.gradle" 2>/dev/null || true
+  pubc "$module/build.gradle" com.github.horizontalsystems.bitcoin-kit-android "$BITCOIN_VER"
+done
+./gradlew publishToMavenLocal --no-daemon
+create_root_pom \
+  "com.github.horizontalsystems" "bitcoin-kit-android" "$BITCOIN_VER" \
+  "com.github.horizontalsystems.bitcoin-kit-android" \
+  bitcoincore bitcoinkit bitcoincashkit dashkit ecashkit hodler litecoinkit
 
 step "5b: ethereum-kit-android"
-kit_multi /build/deps/ethereum-kit-android ethereum-kit-android "$ETHEREUM_VER" ethereumkit erc20kit uniswapkit oneinchkit nftkit merkleiokit
+cd /build/deps/ethereum-kit-android
+sed -i '/maven.*jitpack/i\        mavenLocal()' build.gradle
+for module in ethereumkit erc20kit uniswapkit oneinchkit nftkit merkleiokit; do
+  sed -i -E "s/(com\\.github\\.horizontalsystems:hd-wallet-kit-android:)[^\"']+/\1$HD_WALLET_VER/g" "$module/build.gradle" 2>/dev/null || true
+  pubc "$module/build.gradle" com.github.horizontalsystems.ethereum-kit-android "$ETHEREUM_VER"
+done
+./gradlew publishToMavenLocal --no-daemon
+create_root_pom \
+  "com.github.horizontalsystems" "ethereum-kit-android" "$ETHEREUM_VER" \
+  "com.github.horizontalsystems.ethereum-kit-android" \
+  ethereumkit erc20kit uniswapkit oneinchkit nftkit merkleiokit
 
 step "5c: tron-kit-android"
 cd /build/deps/tron-kit-android
 local_hd tronkit/build.gradle
 pubc tronkit/build.gradle com.github.horizontalsystems "$TRON_VER" tron-kit-android
-pubm tronkit
+./gradlew :tronkit:publishToMavenLocal --no-daemon
 
 step "5d: monero-kit-android"
 cd /build/deps/monero-kit-android
 sed -i '/maven.*jitpack/i\        mavenLocal()' settings.gradle
 ensure_pub monerokit/build.gradle monero-kit-android "$MONERO_VER" sv   # AGP 8.11.1, like zano
-pubm monerokit
+./gradlew :monerokit:publishToMavenLocal --no-daemon
 
-step "6: Build wallet"
+step "6: fdroiddata recipe (checked on the host), then assembleFdroidRelease"
 cd /build/wallet
+SM=walletkit/src/main/java/io/horizontalsystems/walletkit/core/stats/StatsManager.kt
+[[ -d subscriptions-google-play ]] || { echo "ERROR: recipe rm: no subscriptions-google-play"; exit 68; }
+grep -q 'marketKit.sendStats' "$SM" || { echo "ERROR: recipe prebuild: no marketKit.sendStats in $SM"; exit 68; }
+rm -rf subscriptions-google-play
+(cd app && sed -i -e '/marketKit.sendStats/d ' "../$SM")
+git status --porcelain | tee /output/recipe-status.txt; git diff > /output/recipe.diff
 sed -i 's/org\.gradle\.jvmargs=.*/org.gradle.jvmargs=-Xmx4096M -Dkotlin.daemon.jvm.options="-Xmx4096M"/' gradle.properties
 rm -rf ~/.gradle/caches/
-if [[ "${WS_INPUT_MODE:-splits}" == fat ]]; then
-  # build_apk.yml: assemble<Flavor>Release, then apksigner.
-  for fl in $WS_FLAVOR; do
-    ./gradlew ":app:assemble${fl^}Release" --no-daemon --max-workers=2 --info >> /output/wallet-build.log 2>&1
-    mkdir -p "/output/built-$fl"; find "app/build/outputs/apk/$fl/release" -name '*.apk' -exec cp -t "/output/built-$fl/" {} +
-  done
-else
-  mkdir -p /output/built-base
-  ./gradlew :app:bundleBaseRelease --no-daemon --max-workers=2 --info > /output/wallet-build.log 2>&1
-  AAB=$(find app/build/outputs/bundle -name "*.aab" | head -1)
-  cp "$AAB" /output/app-base-release.aab
-  AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)
-  # device-spec from the official split= names.
-  DABIS=(); DDEN=""; DLOC=()
-  for f in /official/*.apk; do c=$("$AAPT2" dump badging "$f" 2>/dev/null | sed -n "s/.*split='config\.\([^']*\)'.*/\1/p" | head -1)
-    case "$c" in
-    "") ;; arm64_v8a) DABIS+=(arm64-v8a) ;; armeabi_v7a) DABIS+=(armeabi-v7a) ;; x86_64|x86|armeabi) DABIS+=("$c") ;;
-    ldpi) DDEN=120 ;; mdpi) DDEN=160 ;; tvdpi) DDEN=213 ;; hdpi) DDEN=240 ;;
-    xhdpi) DDEN=320 ;; xxhdpi) DDEN=480 ;; xxxhdpi) DDEN=640 ;;
-    [a-z][a-z]|[a-z][a-z][a-z]) DLOC+=("$c") ;;
-    *) echo "WARNING: unknown config split '$c' stays unmatched" ;;
-    esac; done
-  [[ -z "$DDEN" ]] && DDEN=480; [[ ${#DLOC[@]} -eq 0 ]] && DLOC=(en)
-  # sdkVersion = DEVICE API level (not app targetSdk).
-  DSDK="${WS_DEVICE_SDK:-34}"
-  DABIJSON=$(printf '"%s",' "${DABIS[@]}"); DABIJSON="[${DABIJSON%,}]"
-  DLOCJSON=$(printf '"%s",' "${DLOC[@]}"); DLOCJSON="[${DLOCJSON%,}]"
-  printf '{"supportedAbis":%s,"supportedLocales":%s,"screenDensity":%s,"sdkVersion":%s}\n' \
-    "$DABIJSON" "$DLOCJSON" "$DDEN" "$DSDK" > /tmp/device-spec.json
-  cp /tmp/device-spec.json /output/device-spec.json
-  echo "=== device-spec.json ==="; cat /tmp/device-spec.json
-  java -jar /opt/bundletool.jar build-apks --bundle="$AAB" \
-    --output=/output/built.apks --device-spec=/tmp/device-spec.json \
-    --aapt2="$AAPT2" --overwrite
-  mkdir -p /output/bt-extract
-  unzip -o /output/built.apks 'splits/*.apk' -d /output/bt-extract
-  cp /output/bt-extract/splits/*.apk /output/built-base/
-fi
+./gradlew :app:assembleFdroidRelease --no-daemon --max-workers=2 --info > /output/wallet-build.log 2>&1
+mkdir -p /output/built-fdroid; find app/build/outputs/apk/fdroid/release -name '*.apk' -exec cp -t /output/built-fdroid/ {} +
 
 step "7: Collect outputs"
 mkdir -p /output/patches
@@ -579,12 +551,6 @@ for dep_dir in /build/deps/*/; do
   dep_name=$(basename "$dep_dir")
   git -C "$dep_dir" diff > "/output/patches/${dep_name}.patch" 2>/dev/null || true
 done
-
-step "8: Tag type"
-git -C /build/wallet log -1 --pretty=format:"%H" > /output/commit.txt 2>/dev/null || true
-tt=$(git -C /build/wallet cat-file -t __WALLET_VERSION__ 2>/dev/null || echo unknown)
-[[ "$tt" == tag ]] && tt="annotated (its signature is not checked)" || tt="lightweight, so it carries no signature"
-echo "Tag __WALLET_VERSION__: $tt" > /output/git-tag-verify.txt
 
 echo; echo "=== Source-build output ==="
 sha256sum /output/built-*/*.apk
@@ -604,16 +570,16 @@ fi
 echo; echo "=== All builds complete at $(date) ==="
 BUILD_SCRIPT_END
 rc=0
-ctr build "$W/build.log" -e WS_DEVICE_SDK="$DEVICE_SDK" -e WS_INPUT_MODE="$MODE" -e WS_FLAVOR="${FLAVORS[*]}" \
-  -e WS_VERSION_NAME="$VNAME" -e WS_VERSION_CODE="$VCODE" -v "$W/official/${FLAVORS[0]}:/official:ro" -v "$W/built:/output" \
+ctr build "$W/build.log" -e WS_FD_COMMIT="$FD_COMMIT" -e WS_VERSION_NAME="$VNAME" -e WS_VERSION_CODE="$VCODE" -v "$W/built:/output" \
   -v "$W/gradle:/root/.gradle" -v "$W/wallet:/build/wallet" -v "$W/ctx/build.sh:/b.sh:ro" "$IMG" bash /b.sh || rc=$?
 FTBFS=""
 case "$rc" in
   0) ;;
-  64) inv "Flavor undetermined: no GitHub asset has this APK's sha256, and its DEX holds neither flavor's BuildConfig key" ;;
   65) nov "Tag ${VERSION} has another versionName/versionCode than the official APK" ;;
   66) nov "The wallet build still fetched Horizontal Systems artifacts from JitPack (listed above): not a source build" ;;
   67) ZODL=1 ;;
+  68) nov "fdroiddata's recipe step no longer applies to tag ${VERSION} (the ERROR line above names it)" ;;
+  69) nov "Tag ${VERSION} is not the commit fdroiddata built (${FD_COMMIT})" ;;
   10|11) nov "A git clone or checkout failed (network, or a ref the version catalog names is gone)" ;;
   *) [[ "$rc" -ne 90 && "$rc" -lt 128 ]] || nov "Build exited ${rc} (log not written, killed or stopped)"
      # Only the failing step's own output decides: good builds print "error:" lines in earlier steps
@@ -629,20 +595,18 @@ if [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] && ws_dl "$API/commits/$COMMIT" "$W/commit.
   SIG="$(tr -d ' \n' < "$W/commit.json" | grep -oE '"verification":\{"verified":(true|false),"reason":"[a-z_]+"' | sed -E 's/.*:(true|false),.*:"(.*)"/\1 (\2)/' || true)"
 fi
 SIG="GitHub's commit signature check: ${SIG:-not read}"
-[[ "${FLAVORS[0]}" != auto ]] || { fl="$(cat "$W/built/flavor.txt")"; mv "$W/official/auto" "$W/official/$fl"; LABEL[$fl]="${LABEL[auto]}"; FLAVORS=("$fl"); }
 ZA="$W/built/zodl-aar.txt" ZN=""
 [[ ! -s "$ZA" ]] || ZN=" (and the zodl Zcash SDK fork with its Rust backend: $(grep -c '^MATCH' "$ZA" || true) AAR(s) equal the wallet's pins, $(grep -c '^NOPIN' "$ZA" || true) unpinned)"
+HEAD_NOTE="Unstoppable ${VERSION} (${VCODE}) from F-Droid, appHash ${APP_HASH}; tag ${VERSION} = commit ${COMMIT:-unknown}, the one fdroiddata built. ${TAG_INFO}. ${SIG}."
 
 results() {  # results VERDICT DIFFTEXT
-  local fl f
+  local f
   echo
   ws_results_block "$APP_ID" "$SIGNER" "$VERSION" "$VCODE" "$1" "$APP_HASH" "${COMMIT:-unknown}" "$2"$'\n'"${TAG_INFO}"$'\n'"${SIG}"
   echo
-  echo "appHash is the official ${LABEL[${FLAVORS[0]}]%% (*}$([[ "$MODE" == splits ]] && echo ", base.apk") as given (publish this one). Labelled hashes:"
-  for fl in "${FLAVORS[@]}"; do
-    for f in "$W/official/$fl"/*.apk; do echo "  official ${fl} ${f##*/}: $(ws_sha256 "$f")"; done
-    for f in "$W/built/built-$fl"/*.apk; do [[ -f "$f" ]] && echo "  built    ${fl} ${f##*/}: $(ws_sha256 "$f")"; done
-  done
+  echo "appHash is the official F-Droid APK as given or downloaded (publish this one). Labelled hashes:"
+  for f in "$W/built/built-fdroid"/*.apk; do [[ ! -f "$f" ]] || echo "  built ${f##*/}: $(ws_sha256 "$f")"; done
+  echo "fdroiddata recipe reproduced: commit ${FD_COMMIT}; ${RECIPE_EXP//$'\n'/; }"
   [[ ! -s "$ZA" ]] || { echo "zodl AARs rebuilt from source vs the wallet's pins (C11):"; sed 's/^/  /' "$ZA"; }
   [[ ! -s "$W/built/hs-artifacts.sha256" ]] || echo "Rebuilt HS artifacts with sha256 (C11): ${W}/built/hs-artifacts.sha256"
   echo "Trusted, not rebuilt (C11): zano-kit's prebuilt static libraries (Zano engine, Boost, OpenSSL)."
@@ -652,14 +616,15 @@ if [[ -n "$ZODL" ]]; then
   d="$(grep '^DIFFER' "$ZA")"
   ws_warn "VERDICT: NOT REPRODUCIBLE (a zodl AAR rebuilt from source differs from the wallet's pin)"
   results not_reproducible "zodl AAR(s) rebuilt from source differ from the wallet's pins; the wallet was not built:"$'\n'"$d"
-  ws_write_yaml not_reproducible "Unstoppable ${VERSION} (${VCODE}), ${MODE} input, appHash ${APP_HASH}.
+  ws_write_yaml not_reproducible "${HEAD_NOTE}
 The zodl Zcash SDK fork rebuilt from source at the commit the wallet pins gives AAR(s) other than those pinned in gradle/verification-metadata.xml (C11): ${d//$'\n'/; }. The wallet was not built." "${HASHES[@]}"
   exit 1
 fi
 if [[ -n "$FTBFS" ]]; then
   ws_error "Unstoppable ${VERSION}: ${FTBFS}"
   results ftbfs "(no build to compare: ${FTBFS})"
-  ws_write_yaml ftbfs "Unstoppable ${VERSION} (${VCODE}), ${MODE} input: ${FTBFS}" "${HASHES[@]}"
+  ws_write_yaml ftbfs "${HEAD_NOTE}
+${FTBFS}" "${HASHES[@]}"
   exit 1
 fi
 
@@ -678,7 +643,6 @@ cat > "$W/ctx/p5.sh" <<'P5_SPLIT_END'
 #!/bin/bash
 set -uo pipefail
 AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)
-APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)
 # One-sided diff entries -> root-relative paths, dirs expanded.
 norm() { while IFS= read -r l; do
   if [[ "$l" =~ ^Only\ in\ (/tmp/[ob])(/[^:]*)?:\ (.*)$ ]]; then r="${BASH_REMATCH[1]}"; d="${BASH_REMATCH[2]#/}"; p="${d:+$d/}${BASH_REMATCH[3]}"
@@ -686,20 +650,6 @@ norm() { while IFS= read -r l; do
   else printf '%s\n' "$l"; fi; done; }
 # config identity from split=; base/master has none -> "base"
 cfg_of() { local s; s=$("$AAPT2" dump badging "$1" 2>/dev/null | sed -n "s/.*split='\([^']*\)'.*/\1/p" | head -1); s="${s#config.}"; [[ -z "$s" ]] && s="base"; printf '%s' "$s"; }
-classify_manifest_diff() {
-  local md="$1" cfg="$2" mch mnx
-  mch=$(printf '%s\n' "$md" | grep -E '^[+-]' | grep -vE '^(\+\+\+|---)')
-  mnx=$(printf '%s\n' "$mch" | grep -vE \
-    '^[+-][[:space:]]*<meta-data android:name="(com\.android\.vending\.derived\.apk\.id|com\.android\.stamp\.source|com\.android\.stamp\.type)"[^>]*/>$|^[+-][[:space:]]*<application android:extractNativeLibs="true" android:hasCode="false"(/>|>)$|^[+-][[:space:]]*</application>$' \
-    | tr -d '\n\r')
-  if [[ -n "$mch" && -z "$mnx" ]]; then
-    echo "  AndroidManifest.xml: only Google Play distribution metadata differs (accepted)"
-    acc=$((acc + 1))
-  else
-    echo "  AndroidManifest.xml: decoded XML differs, see diff_manifest_${cfg}.txt"
-    printf '%s\n' "$mch" | head -5 | sed 's/^/    /'
-  fi
-}
 declare -A OFF BLT
 for f in /official/*.apk; do OFF["$(cfg_of "$f")"]="$f"; done
 for f in /built/*.apk;    do BLT["$(cfg_of "$f")"]="$f"; done
@@ -734,9 +684,7 @@ for cfg in $(printf '%s\n' "${!OFF[@]}" "${!BLT[@]}" | sort -u); do
   printf '%s\n' "$draw" > "/out/diff-unzipped-${cfg}.txt"
   echo "  raw diff: $(grep -c . <<<"$draw") entries, first 5; all: diff-unzipped-${cfg}.txt"
   grep . <<<"$draw" | head -5 | sed 's/^/    /'
-  # SourceStamp: only root, official-only, 32 B, apksigner-verified.
-  ss='Only in /tmp/o: stamp-cert-sha256'; cnt="$draw"; st=0
-  if grep -qxF "$ss" <<<"$draw" && [[ $(stat -c%s /tmp/o/stamp-cert-sha256) == 32 ]] && grep -q 'Verified for SourceStamp: true' <<<"$("$APKSIGNER" verify --verbose "$o" 2>/dev/null)"; then cnt=$(grep -vxF "$ss" <<<"$draw"); st=1; fi
+  cnt="$draw"
   # Signing: official-only JAR signature files in root META-INF/.
   n=$(grep -vc '^$' <<<"$cnt"); m=$(grep -Ec '^Only in /tmp/o: META-INF/([^/]+\.(SF|RSA|DSA|EC)|MANIFEST\.MF)$' <<<"$cnt"); nn=$((n - m))
   acc=0
@@ -774,37 +722,29 @@ for cfg in $(printf '%s\n' "${!OFF[@]}" "${!BLT[@]}" | sort -u); do
       elif (( mr == 0 )); then
         echo "  AndroidManifest.xml: binary differs, decoded XML identical (counted)"
       else
-        classify_manifest_diff "$md" "$cfg"
+        echo "  AndroidManifest.xml: decoded XML differs, see diff_manifest_${cfg}.txt (counted)"
       fi
     else
       echo "  AndroidManifest.xml: decoded manifest missing on one side (counted)"
     fi
   fi
-  echo "  diffs: $n total ($m META-INF, $nn non-META-INF; SourceStamp excluded: $st; $acc acceptable per WS #574)"
+  echo "  diffs: $n total ($m META-INF, $nn non-META-INF; $acc acceptable per WS #574)"
   echo "$cfg $n $m $nn $acc" >> /out/p5-summary.txt
   T=$((T + n)); M=$((M + m)); N=$((N + nn)); ACC=$((ACC + acc))
 done
 echo "TOTALS $T $M $N $MISS $ACC" >> /out/p5-summary.txt
 P5_SPLIT_END
-T=0 M=0 N=0 MISS=0 ACC=0 D=""
-for fl in "${FLAVORS[@]}"; do
-  mkdir -p "$W/cmp/$fl"
-  [[ -n "$(ls "$W/built/built-$fl"/*.apk 2>/dev/null)" ]] || nov "The ${fl} build exited 0 but left no APK"
-  ctr "cmp-$fl" "$W/cmp/$fl/p5.log" -v "$W/official/$fl:/official:ro" -v "$W/built/built-$fl:/built:ro" -v "$W/cmp/$fl:/out" \
-    -v "$W/ctx/p5.sh:/p5.sh:ro" "$IMG" bash /p5.sh || nov "APK comparison failed for ${fl} (unzip, diff or apktool)"
-  read -r _ t m n miss acc < <(grep '^TOTALS' "$W/cmp/$fl/p5-summary.txt") || nov "No comparison summary for ${fl}"
-  T=$((T + t)) M=$((M + m)) N=$((N + n)) MISS=$((MISS + miss)) ACC=$((ACC + acc))
-  D+="${LABEL[$fl]%% (*}: ${t} diff(s), ${m} META-INF signing, $((n - acc)) counted, ${miss} unmatched; full list cmp/${fl}/diff-unzipped-*.txt"$'\n'
-done
+[[ "$(find "$W/built/built-fdroid" -name '*.apk' 2>/dev/null | wc -l || true)" == 1 ]] || nov "The build exited 0 but did not leave exactly one APK in ${W}/built/built-fdroid"
+ctr cmp "$W/cmp/p5.log" -v "$W/official/fdroid:/official:ro" -v "$W/built/built-fdroid:/built:ro" -v "$W/cmp:/out" \
+  -v "$W/ctx/p5.sh:/p5.sh:ro" "$IMG" bash /p5.sh || nov "APK comparison failed (unzip, diff or apktool)"
+read -r _ T M N MISS ACC < <(grep '^TOTALS' "$W/cmp/p5-summary.txt") || nov "No comparison summary"
 MAT=$((N - ACC))
 ws_section "RESULT"
 if [[ "$MISS" -eq 0 && "$MAT" -eq 0 ]]; then verdict=reproducible; ws_ok "VERDICT: REPRODUCIBLE"
-else verdict=not_reproducible; ws_warn "VERDICT: NOT REPRODUCIBLE (${MAT} counted diff(s), ${MISS} unmatched config(s))"; fi
-results "$verdict" "${D%$'\n'}"
-how="fat APK(s) vs :app:assemble<Flavor>Release"; [[ "$MODE" == fat ]] || how="Play split set vs :app:bundleBaseRelease + bundletool (device SDK ${DEVICE_SDK})"
-ws_write_yaml "$verdict" "Unstoppable ${VERSION} (${VCODE}), tag ${VERSION} = commit ${COMMIT}. ${TAG_INFO}. ${SIG}.
-Official: $(for fl in "${FLAVORS[@]}"; do printf '%s; ' "${LABEL[$fl]}"; done)appHash ${APP_HASH}.
-Build: ${how}; every Horizontal Systems dependency built from source at the commit the version catalog pins${ZN}; none fetched from JitPack. Trusted, not rebuilt: zano-kit's prebuilt static libraries (Zano engine, Boost, OpenSSL).
-Compared every ZIP entry: ${T} diff(s), ${M} META-INF signing files (official only), ${ACC} accepted (WS #574: Play metadata, resources.arsc with identical decoded res/), $((MAT)) counted, ${MISS} unmatched config(s).${BLF:+ build-lock.json in the workspace.}" "${HASHES[@]}"
+else verdict=not_reproducible; ws_warn "VERDICT: NOT REPRODUCIBLE (${MAT} counted diff(s), ${MISS} unmatched)"; fi
+results "$verdict" "F-Droid APK: ${T} diff(s), ${M} META-INF signing, ${MAT} counted, ${MISS} unmatched; full list cmp/diff-unzipped-base.txt"
+ws_write_yaml "$verdict" "${HEAD_NOTE}
+Build: fdroiddata's recipe (rm subscriptions-google-play; prebuild strips marketKit.sendStats), then :app:assembleFdroidRelease; every Horizontal Systems dependency built from source at the commit the version catalog pins${ZN}; none fetched from JitPack. Trusted, not rebuilt: zano-kit's prebuilt static libraries (Zano engine, Boost, OpenSSL).
+Compared every ZIP entry: ${T} diff(s), ${M} META-INF signing files (official only), ${ACC} accepted (WS #574: resources.arsc with identical decoded res/), ${MAT} counted, ${MISS} unmatched.${BLF:+ build-lock.json in the workspace.}" "${HASHES[@]}"
 [[ "$verdict" == reproducible ]] && exit 0
 exit 1
