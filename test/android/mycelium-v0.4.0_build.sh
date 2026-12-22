@@ -147,6 +147,7 @@ mkdir -p "$W"/{official,ctx,build,cmp,gradle-home,build-lock} || nov "Could not 
 IMG="localhost/ws-mycelium:${WS_RUN_ID}"
 MEM_ARGS=(); [[ -z "${MEM_LIMIT:-}" ]] || MEM_ARGS=(--memory="$MEM_LIMIT")
 SEC=(); [[ "$WS_ENGINE" != podman ]] || SEC=(--security-opt label=disable)   # SELinux hosts: workspace mounts
+CTR=(docker); [[ "$WS_ENGINE" != podman ]] || CTR=(podman --cgroup-manager=cgroupfs)   # ws_ctr as a command, for child shells
 GC=(-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*')
 BG_PID=""; BLF=""; HASHES=()
 
@@ -162,7 +163,7 @@ logged() {
 ctr() {  # ctr STAGE LOG ARGS...: a named container of this run (removed at exit), through logged
   local n="mycelium-${WS_RUN_ID}-$1" l="$2"; shift 2
   ws_track_container "$n"
-  logged "$l" ws_ctr run --rm --name "$n" "${SEC[@]}" "$@"
+  logged "$l" "${CTR[@]}" run --rm --name "$n" "${SEC[@]}" "$@"
 }
 pull() {  # pull IMAGE: 3 tries; registries fail at times (#1024)
   local i
@@ -298,7 +299,7 @@ RUN for i in 1 2 3; do sdkmanager "platform-tools" "platforms;android-${ANDROID_
 DOCKERFILE
 pull "$BASE_IMAGE"
 ws_track_image "$IMG"
-logged "$W/image.log" ws_ctr build --tag "$IMG" --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg APT_SNAPSHOT="$APT_SNAPSHOT" \
+logged "$W/image.log" "${CTR[@]}" build --tag "$IMG" --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg APT_SNAPSHOT="$APT_SNAPSHOT" \
   --build-arg SDK_TOOLS_SHA256="$SDK_TOOLS_SHA256" --file "$W/ctx/Dockerfile" "$W/ctx" \
   || nov "Builder image failed (Ubuntu snapshot, Google's SDK server or registry; the source was not built). Log: $W/image.log"
 ws_ok "Builder image: ${IMG}"
