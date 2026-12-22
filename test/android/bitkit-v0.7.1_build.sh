@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# bitkit-v0.7.0_build.sh - Bitkit (to.bitkit) Android reproducible build verification
-# Version:       v0.7.0
+# bitkit-v0.7.1_build.sh - Bitkit (to.bitkit) Android reproducible build verification
+# Version:       v0.7.1
 # Organization:  WalletScrutiny.com
 # Last modified by: Claude Code for Danny
-# Last modified on: 2026-12-09
+# Last modified on: 2026-12-22
 # Project:       https://github.com/synonymdev/bitkit-android
 # DISCLAIMER: provided as-is, without warranty; review before running. CPU, RAM and disk heavy.
 # SUMMARY: per-run image; clones the tag at the official revision; BREEZ_API_KEY from the official APK.
@@ -12,8 +12,8 @@
 # Writes COMPARISON_RESULTS.yaml next to the script. Env GITHUB_TOKEN (read:packages), passed by name only.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_NAME="bitkit-v0.7.0_build.sh"
-SCRIPT_VERSION="v0.7.0"
+SCRIPT_NAME="bitkit-v0.7.1_build.sh"
+SCRIPT_VERSION="v0.7.1"
 SCRIPT_SHA256="$(sha256sum "$(readlink -f "$0")" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
 echo "${SCRIPT_NAME} ${SCRIPT_VERSION} sha256:${SCRIPT_SHA256}"
@@ -597,17 +597,20 @@ SEOF
     ws_ok "Package ${pkg}, ABI split ${abi:-none} (--arch ${ARCH}), version ${VERSION}"
     ws_info "Splits to build: languages${SPLIT_LANGS:- en (none given)}; densities${SPLIT_DPIS:- xxhdpi (none given)}"
 }
-# BREEZ_API_KEY: Bitkit's CI sets it from a secret; the value is public in every release APK, in
-# BuildConfig. Read it from the official APK's dex and pass it to Gradle by name, like google-services.json.
+# BREEZ_API_KEY: Bitkit's CI sets it from a secret; the value is public in every release APK. From 3.2.1 R8
+# inlines BuildConfig, so take it from the dex string pool: the base64 X.509 cert whose DER length matches its
+# header and whose issuer names Breez. Exactly one such string, else no verdict (an empty key builds a wrong APK).
 breez_key() {
-    cat > "${WORK_DIR}/tools/breez.awk" <<'AEOF'
-/Class descriptor/ { c = index($0, "'Lto/bitkit/BuildConfig;'") > 0; k = 0 }
-c && /^ +name +: / { k = ($0 ~ /'BREEZ_API_KEY'$/) }
-c && k && /^ +value +: "/ && !n++ { sub(/^ +value +: "/, ""); sub(/"$/, ""); print }
-AEOF
-    BREEZ_API_KEY="$(container_exec "set -eo pipefail; d=\$(mktemp -d); unzip -qq '${OFFICIAL_BASE_APK#"${WORK_DIR}/"}' 'classes*.dex' -d \$d
-        for f in \$d/classes*.dex; do dexdump \$f; done | awk -f tools/breez.awk")" || ws_no_verdict "Reading BREEZ_API_KEY from the official APK failed."
-    [[ "${BREEZ_API_KEY}" =~ ^[A-Za-z0-9+/=]*$ ]] || ws_no_verdict "BREEZ_API_KEY in the official APK is not base64."
+    cat > "${WORK_DIR}/tools/breez.sh" <<'BEOF'
+d=$(mktemp -d); unzip -qq "$1" 'classes*.dex' -d "$d" || exit 1
+grep -ahoE 'MII[A-Za-z0-9+/=]{100,}' "$d"/classes*.dex | sort -u | while read -r s; do
+  set -- $(printf %s "$s" | base64 -d 2>/dev/null | od -An -tu1 -N4)
+  [ "$1" = 48 ] && [ "$2" = 130 ] && [ $(($3 * 256 + $4 + 4)) = "$(printf %s "$s" | base64 -d 2>/dev/null | wc -c)" ] &&
+    printf %s "$s" | base64 -d | grep -aq Breez && echo "$s"; done; true
+BEOF
+    BREEZ_API_KEY="$(container_exec "bash tools/breez.sh '${OFFICIAL_BASE_APK#"${WORK_DIR}/"}'")" || ws_no_verdict "Reading BREEZ_API_KEY from the official APK failed."
+    [[ -n "${BREEZ_API_KEY}" && "${BREEZ_API_KEY}" =~ ^[A-Za-z0-9+/=]+$ ]] \
+        || ws_no_verdict "Not exactly one Breez certificate (BREEZ_API_KEY) in the official APK's dex."
     export BREEZ_API_KEY
     ws_info "BREEZ_API_KEY from the official APK: ${#BREEZ_API_KEY} characters, sha256 $(printf '%s' "${BREEZ_API_KEY}" | sha256sum | cut -c1-16)"
 }
@@ -766,7 +769,7 @@ sparseEncoding=VARIANT_FOR_SDK_32 (Play's SDK 32+ variant)."
     ws_write_yaml "${verdict}" "${ch}
 JDK 17 Zulu, AGP 9.3.0, NDK ${NDK_VERSION}. Tag ${GIT_TAG}, commit ${COMMIT}.
 Bitkit's CI injects two values from secrets: google-services.json (its public values, fixed in this script) and
-BREEZ_API_KEY (read from the official APK's BuildConfig, ${#BREEZ_API_KEY} chars).
+BREEZ_API_KEY (read from the official APK's dex string pool, ${#BREEZ_API_KEY} chars).
 Not rebuilt from source (C11): the bitkit-core, ldk-node, vss-rust-client-ffi and paykit AARs from GitHub
 Packages, app/libs/btleplug.aar, app/libs/jni-utils.jar; they are checked only as part of the APK.
 Accepted: root META-INF signing files, stamp-cert-sha256, Play manifest meta-data (stamp.source, stamp.type,
