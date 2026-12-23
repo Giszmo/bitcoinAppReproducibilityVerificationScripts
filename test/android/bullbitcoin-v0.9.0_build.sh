@@ -188,7 +188,7 @@ space_report() {  # space_report STAGE
 # At exit (WS_KEEP=1 keeps all): this run's containers, the source, decoded APKs and the raw .apks file.
 ws_cleanup_hook() {
   local x low
-  for x in "$BG_PID" "$WATCH_PID"; do [[ -z "$x" ]] || { kill "$x"; wait "$x"; } 2>/dev/null || true; done
+  for x in "$BG_PID" "$WATCH_PID"; do [[ -z "$x" ]] || { kill $(cat "/proc/$x/task/$x/children" 2>/dev/null) "$x"; wait "$x"; } 2>/dev/null || true; done
   if [[ -n "$SPACE0" && -s "${W}/space.txt" ]]; then
     low="$(grep -E '^[0-9]+$' "${W}/space.txt" | sort -n | head -n1)"
     [[ -z "$low" ]] || ws_info "Disk: at most $((SPACE0 - low)) GB of container storage in use by this run at once (lowest free: ${low} GB; other builds on this machine distort it)."
@@ -501,7 +501,7 @@ else rm -f -- "$BL"; LOCK_NOTE="No usable build-lock.json for this run."; ws_war
 ws_info "$LOCK_NOTE"
 # gradle-wrapper.jar only starts Gradle; anything else named here could end up in the app.
 GIT_BINS="$(grep -v '/gradle-wrapper\.jar$' "${W}/git-binaries.txt" 2>/dev/null | paste -sd' ' - || true)"
-if [[ -f "${W}/git-binaries.txt" ]]; then C11="Compiled files committed in the app's repo or its Dart and Rust Git packages (C11): ${GIT_BINS:-none}."; else C11="Repo and Git packages not searched for compiled files (C11)."; fi
+if [[ -f "${W}/git-binaries.txt" ]]; then C11="Compiled files committed in the app's repo or its Dart and Rust Git packages: ${GIT_BINS:-none}."; else C11="Repo and Git packages not searched for compiled files."; fi
 ws_info "$C11"
 
 # Pairs to compare: official|built|label, files relative to ${W}.
