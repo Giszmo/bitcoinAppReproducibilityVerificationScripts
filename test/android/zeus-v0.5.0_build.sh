@@ -96,8 +96,10 @@ APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423
 BUILDLOCK_REV="0a995d9fa779ac6083b30a5269a689643d6b26b2"
 BUILDLOCK_SHA256="9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97"
 PLATFORM="linux/amd64"
-# Signing certificate ZEUS publishes for its APKs. Another signer is only named in the notes.
+# Known signers, only named in the notes: the one ZEUS publishes in its GitHub release notes, and
+# the Google Play one of the earlier verified releases.
 ZEUS_CERT="2af8e20ac9445767cbd44ed84dbbfc33c6c98248897c4f843c42c2765c4ad3ba"
+PLAY_CERT="cbcc8ccfbf89c002b5fed484a59f5f2a6f5c8ad30a1934f36af2c9fcdec6b359"
 SRC_DIR="/olympus/zeus"   # where build.sh mounts the checkout
 VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)[0-9]+)?$'
 # build.gradle's ABI splits: versionCode * 1000 + digit; the universal APK keeps versionCode.
@@ -266,7 +268,11 @@ else
   elif [[ "$want" =~ ^[0-9a-f]{64}$ ]]; then GH_NOTE="It does NOT have the sha256 GitHub publishes for ${a} (${want})."; fi
   ws_info "Given APK: ${GH_NOTE}"
 fi
-SIGNER_NOTE="the certificate ZEUS publishes"; [[ "$SIGNER" == "$ZEUS_CERT" ]] || SIGNER_NOTE="NOT the certificate ZEUS publishes (${ZEUS_CERT})"
+case "$SIGNER" in
+  "$ZEUS_CERT") SIGNER_NOTE="the certificate ZEUS publishes for its GitHub APKs" ;;
+  "$PLAY_CERT") SIGNER_NOTE="the Google Play certificate of the earlier verified releases" ;;
+  *) SIGNER_NOTE="an UNKNOWN certificate (GitHub: ${ZEUS_CERT}, Google Play: ${PLAY_CERT})" ;;
+esac
 ws_info "Official: ${SRC}, ${VNAME} (${APK_VCODE}), signer ${SIGNER}, ${SIGNER_NOTE}"
 fetch "$APKTOOL_URL" "${W}/tools/apktool.jar" "$APKTOOL_SHA256"
 
@@ -488,7 +494,7 @@ IFS='|' read -r x COUNTED OFF_HASH BUILT_HASH < <(tail -n1 "${W}/cmp/cmp.log") |
 ws_diff_preview "${W}/cmp/counted.txt"
 # D6: resources that differ are shown decoded (apktool), line by line.
 if grep -E '^(resources\.arsc|AndroidManifest\.xml) differs$' "${W}/cmp/counted.txt" >/dev/null; then
-  for x in res AndroidManifest.xml; do diff -r "${W}/cmp/dec/official/$x" "${W}/cmp/dec/built/$x" || true; done > "${W}/cmp/res-diff.txt"
+  for x in apktool.yml res AndroidManifest.xml; do diff -r -I '^apkFileName:' "${W}/cmp/dec/official/$x" "${W}/cmp/dec/built/$x" || true; done > "${W}/cmp/res-diff.txt"
   ws_diff_preview "${W}/cmp/res-diff.txt"
 fi
 PREBUILT="$(cut -d' ' -f1,4- "${W}/cmp/prebuilt.txt" | paste -sd';' - | sed 's/;/; /g')" NOT_LINKED="$(paste -sd' ' "${W}/cmp/not-linked.txt")"
