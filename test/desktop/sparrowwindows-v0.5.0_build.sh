@@ -1,93 +1,112 @@
 #!/bin/bash
 # sparrowwindows_build.sh - Sparrow Wallet Windows (MSI/ZIP) Reproducible Build Verifier
-# Version: v0.4.2
+# Version: v0.5.0
 # Organization: WalletScrutiny.com
-# Last modified by: Daniel Garcia
-# Last modified on: 2026-10-30
+# Last modified by: Claude Opus 5.5 for Danny Garcia
+# Last modified on: 2026-11-26
+# Project: https://github.com/sparrowwallet/sparrow
 # Disclaimer: for reproducible-build verification and research only. No warranty; users assume all risk and are responsible for legal compliance; the developers assume no liability for misuse.
 # Steps: build Sparrow with the pinned JDK in a throw-away Windows Server 2022 VM (dockur/windows, KVM) at
 # D:\a\sparrow\sparrow, compare the MSI/ZIP with the signed release (every set-aside printed), write
-# COMPARISON_RESULTS.yaml next to the caller. Needs /dev/kvm, golden image, VM key (GitLab #984).
+# COMPARISON_RESULTS.yaml next to this script. Needs /dev/kvm, golden image, VM key (GitLab #984).
+# Shared steps (engine pick, workspace, traps, YAML, results block) come from the WalletScrutiny library
+# ws-rb-core, pinned by sha256 below (GitLab #1023). Offline: WS_LIB_FILE=/path/to/ws-rb-core-1.1.0.sh.
+# Linux (tarball/deb/rpm): sparrowdesktop_build.sh. Design notes: script-notes/desktop/sparrow/changelog.md
+# Exit codes: 0 = reproducible, 1 = not_reproducible, ftbfs or a failure with no verdict, 2 = invalid parameters or library unavailable, 130 = stopped.
 set -euo pipefail
 
-SCRIPT_VERSION="v0.4.2"
-APP_ID="sparrow"
+SCRIPT_VERSION="v0.5.0"
 SCRIPT_PATH="$(readlink -f "$0")"
-SCRIPT_SHA256=""
-RESOLVED_COMMIT="unknown"
+SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1)" || true
+SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
+echo "$(basename "$SCRIPT_PATH") ${SCRIPT_VERSION} sha256: ${SCRIPT_SHA256}"
+echo ""
 
+WS_ENGINE="${WS_ENGINE:-${DOCKER_CMD:-}}"   # DOCKER_CMD kept as the old name
+# ---- WalletScrutiny library (GitLab #1023), pinned by sha256 ------------------
+# Goes in each build script right after its self-hash line, before anything else.
+# Source: WS_LIB_FILE (offline, must match), else the cache, else GitLab by
+# commit. Nothing else. A wrong hash is rejected whichever source sent it.
+# No matching copy, or a different version inside: no verdict, no YAML, exit 2.
+# First, before anything can fail: no earlier verdict may survive this run. A run
+# that holds this folder's lock is still writing its own; that one stays, and the
+# library refuses this run when it takes the lock.
+WS_LIB_DIR0="$(dirname "$(readlink -f "$0")")"
+if command -v flock >/dev/null 2>&1; then
+  flock -n "$WS_LIB_DIR0/.comparison_results.lock" true 2>/dev/null && rm -f -- "$WS_LIB_DIR0/COMPARISON_RESULTS.yaml"
+else
+  WS_LIB_P="$(cat "$WS_LIB_DIR0/.comparison_results.lock.d/pid" 2>/dev/null || true)"
+  case "$WS_LIB_P" in ''|*[!0-9]*) WS_LIB_P="";; esac
+  { [ -n "$WS_LIB_P" ] && kill -0 "$WS_LIB_P" 2>/dev/null; } || rm -f -- "$WS_LIB_DIR0/COMPARISON_RESULTS.yaml"
+fi
+WS_LIB=ws-rb-core WS_LIB_VERSION=1.1.0
+WS_LIB_REV=3bafe3b5961f11bcf1fa4fbbe3f4f206d53a61d0 WS_LIB_SHA256=4f0920dc8edb1e07aefbb4748d72fd3cc011eb769aaa40de8b5a6a9026312c7e
+ws_lib_load() {
+  local c f u t=""
+  ws_lib_ok() { [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$WS_LIB_SHA256" ]; }
+  if [ -n "${WS_LIB_FILE:-}" ]; then
+    f="$WS_LIB_FILE"
+    ws_lib_ok "$f" || { echo "[FAIL] WS_LIB_FILE $f is not sha256 $WS_LIB_SHA256: no verdict" >&2; exit 2; }
+  else
+    # Cache in XDG_CACHE_HOME or HOME; with neither, or no way to create it, a
+    # temporary folder for this run only. Every copy is hash-checked either way.
+    c="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
+    if [ -n "$c" ] && mkdir -p "$c/ws-rb-lib" 2>/dev/null; then c="$c/ws-rb-lib"
+    else t="$(mktemp -d 2>/dev/null)" || { echo "[FAIL] no folder to fetch $WS_LIB into: no verdict" >&2; exit 2; }; c="$t"; fi
+    f="$c/$WS_LIB_SHA256.sh"
+    if ! ws_lib_ok "$f"; then
+      u="https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/$WS_LIB_REV/scripts/rb/lib/$WS_LIB-$WS_LIB_VERSION.sh"
+      curl -fsSL --max-time 60 -o "$f.$$" "$u" 2>/dev/null && ws_lib_ok "$f.$$" && mv -f "$f.$$" "$f"
+      rm -f "$f.$$"
+    fi
+  fi
+  ws_lib_ok "$f" || { [ -z "$t" ] || rm -rf -- "$t"; echo "[FAIL] $WS_LIB $WS_LIB_VERSION ($WS_LIB_SHA256) unavailable or altered: no verdict" >&2; exit 2; }
+  # 1.1.0 and later mount this file into the build container (WS_LIB_PATH)
+  # and remove a temporary folder on exit; for 1.0.0 it goes now.
+  WS_LIB_PATH="$f" WS_LIB_TMP="$t"
+  . "$f"
+  [ -z "$t" ] || [ -n "${WS_LIB_MOUNT:-}" ] || rm -rf -- "$t"
+  [ "${WS_LIB_LOADED_VERSION:-}" = "$WS_LIB_VERSION" ] || { echo "[FAIL] $f holds ${WS_LIB_LOADED_VERSION:-no version}, not $WS_LIB_VERSION: no verdict" >&2; exit 2; }
+  echo "Library: $WS_LIB $WS_LIB_VERSION sha256: $WS_LIB_SHA256"
+}
+ws_lib_load
+
+APP_ID="sparrow"
+RESOLVED_COMMIT="unknown"
 HELPER_IMAGE="localhost/sparrow-win-helper:0.4"
 DOCKUR_IMAGE="docker.io/dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea"
 WIN_DIR="${WIN_DIR:-/var/lib/walletscrutiny-windows}"
 VM_NAME=""
 VM_PORT=""
 BUILD_PID=""
-
-EXIT_SUCCESS=0
-EXIT_BUILD_FAILED=1
-EXIT_INVALID_PARAMS=2
+SSH_NAME=""
+OFFICIAL_SHA=""
 
 # The fingerprint is the trust anchor.
 SPARROW_KEY_FPR="D4D0D3202FC06849A257B38DE94618334C674B40"
 SPARROW_KEY_URL="https://keybase.io/craigraw/pgp_keys.asc"
 SPARROW_RELEASE_BASE="https://github.com/sparrowwallet/sparrow/releases/download"
 
-# Upstream's JDK for 2.5.6 (package.yaml java-version), installed per run; golden image untouched.
-JDK_VERSION="25.0.5+8"
-JDK_ZIP="OpenJDK25U-jdk_x64_windows_hotspot_25.0.5_8.zip"
-JDK_ZIP_SHA256="636bdc13dc649ddc7d5921c5c7d23cca6e44fd19d662b45cc9c02135a6c96c42"
-DOCKER_CMD="${DOCKER_CMD:-}"
+# Upstream's JDK for 2.5.7: Temurin 25.0.5.1+2 (Adoptium API and the release .sha256.txt agree on the zip),
+# installed per run; golden image untouched. JDK_UPSTREAM is the java-version string
+# .github/workflows/package.yaml gives setup-java for it: a tag that asks for another, or whose value
+# cannot be read, gets no verdict.
+JDK_VERSION="25.0.5.1+2"
+JDK_ZIP="OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip"
+JDK_ZIP_SHA256="849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b"
+JDK_UPSTREAM="25.0.5+100000002.0.LTS"
 
 APP_VERSION=""
 APP_ARCH=""
 APP_TYPE=""
 WORK_DIR=""
-CUSTOM_WORK_DIR=""
 BINARY_PATH=""
 SKIP_SIG_VERIFY=false
 BINARY_SOURCE="operator-supplied"
 SIG_STATUS="not checked"
-RESULTS_FILE=""
+OFFICIAL_FILE=""
+BUILT_FILE=""
 
-sha256_of() {
-  [[ -f "$1" ]] || { echo "N/A"; return 0; }
-  sha256sum "$1" | awk '{print $1}'
-}
-
-die() {
-  echo "ERROR: $1" >&2
-  exit "${2:-$EXIT_BUILD_FAILED}"
-}
-warn() {
-  echo "WARN: $1" >&2
-}
-# An existing COMPARISON_RESULTS.yaml may be another run's: rename it so ABS never reads it.
-keep_existing_results() {
-  [[ -e "$RESULTS_FILE" ]] || return 0
-  local kept
-  kept="${RESULTS_FILE%/*}/COMPARISON_RESULTS-kept-$(date -u -r "$RESULTS_FILE" +%Y%m%dT%H%M%SZ)-$$.yaml"
-  mv -n "$RESULTS_FILE" "$kept" || die "Could not move the existing COMPARISON_RESULTS.yaml aside"
-  warn "Existing COMPARISON_RESULTS.yaml renamed to ${kept##*/}"
-}
-detect_container_cmd() {
-  [[ -z "$DOCKER_CMD" ]] || return 0
-  if command -v podman >/dev/null 2>&1; then
-    DOCKER_CMD="podman"
-  elif command -v docker >/dev/null 2>&1; then
-    DOCKER_CMD="docker"
-  else
-    die "Neither podman nor docker was found in PATH" $EXIT_INVALID_PARAMS
-  fi
-}
-require_value() {
-  [[ -n "${2:-}" && "${2:-}" != --* ]] || die "Missing value for parameter: $1" $EXIT_INVALID_PARAMS
-}
-sanitize_component() {
-  local input
-  input=$(echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g')
-  input="${input#-}"; input="${input%-}"
-  echo "${input:-na}"
-}
 is_windows_arch() {
   case "${1:-}" in
     x86_64-windows|win-x64|win64|windows) return 0 ;;
@@ -95,8 +114,8 @@ is_windows_arch() {
   esac
 }
 build_helper() {
-  echo "[INFO] Building helper container..."
-  "$DOCKER_CMD" build -t "${HELPER_IMAGE}" - << 'HEOF'
+  ws_info "Building helper container..."
+  ws_ctr build -t "${HELPER_IMAGE}" - << 'HEOF'
 FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update -qq \
 && apt-get install -y --no-install-recommends curl ca-certificates gnupg unzip p7zip-full python3-minimal openssh-client \
@@ -104,30 +123,31 @@ RUN apt-get update -qq \
 HEOF
 }
 helper_c() {
-  "$DOCKER_CMD" run --rm -v "${WORK_DIR}:/work" -w /work \
+  ws_ctr run --rm -v "${WORK_DIR}:/work" -w /work \
     --entrypoint "$1" "${HELPER_IMAGE}" "${@:2}"
 }
-fetch_url() { helper_c curl -fsSL -o "/work/official/$2" "$1" 2>/dev/null; }
+# Downloads run in the helper (host needs only the engine, KVM and the VM files).
+helper_get() {
+  helper_c curl -fsSL --retry 3 --max-time 1800 -o "/work/official/$2" "$1" < /dev/null \
+    || ws_no_verdict "download failed: $1"
+}
+fetch_release_asset() { helper_get "${SPARROW_RELEASE_BASE}/${APP_VERSION}/$1" "$1"; }
 
 # The fetched key is not trusted: VALIDSIG must carry SPARROW_KEY_FPR. Ephemeral keyring in WORK_DIR.
 verify_official_signature() {
   local art="$1"
   if [[ "$SKIP_SIG_VERIFY" == true ]]; then
     SIG_STATUS="SKIPPED (--no-verify-signature)"
-    warn "Signature verification skipped."
+    ws_warn "Signature verification skipped."
     return 0
   fi
 
-  local man="sparrow-${APP_VERSION}-manifest.txt" od="${WORK_DIR}/official"
-  echo "[INFO] Verifying ${art} against the signed manifest..."
-
-  local f
+  local man="sparrow-${APP_VERSION}-manifest.txt" od="${WORK_DIR}/official" f
+  ws_info "Verifying ${art} against the signed manifest..."
   for f in "$man" "${man}.asc"; do
-    [[ -f "${od}/${f}" ]] || fetch_release_asset "$f" \
-      || die "Could not download ${f}" $EXIT_INVALID_PARAMS
+    [[ -f "${od}/${f}" ]] || fetch_release_asset "$f"
   done
-  fetch_url "$SPARROW_KEY_URL" "signing-key.asc" \
-    || die "Could not download the signing key" $EXIT_INVALID_PARAMS
+  helper_get "$SPARROW_KEY_URL" signing-key.asc
 
   helper_c bash -c "
     export GNUPGHOME=/work/gnupg
@@ -140,34 +160,31 @@ verify_official_signature() {
   if ! grep -q "VALIDSIG ${SPARROW_KEY_FPR}" "${WORK_DIR}/logs/gpg-verify.txt"; then
     SIG_STATUS="FAILED (manifest not signed by pinned key)"
     sed -n '1,20p' "${WORK_DIR}/logs/gpg-verify.txt" >&2
-    die "Manifest signature check FAILED for ${man}" $EXIT_INVALID_PARAMS
+    ws_no_verdict "Manifest signature check FAILED for ${man}"
   fi
-  echo "[INFO]   manifest signed by pin ${SPARROW_KEY_FPR}"
+  ws_info "  manifest signed by pin ${SPARROW_KEY_FPR}"
 
   local want got
   want=$(awk -v n="*${art}" '$2 == n {print $1; exit}' "${od}/${man}")
   [[ -n "$want" ]] || { SIG_STATUS="FAILED (${art} absent from manifest)"
-    die "${art} has no entry in ${man}" $EXIT_INVALID_PARAMS; }
-  got=$(sha256_of "${od}/${art}")
+    ws_no_verdict "${art} has no entry in ${man}"; }
+  got=$(ws_sha256 "${od}/${art}")
   if [[ "$want" != "$got" ]]; then
     SIG_STATUS="FAILED (sha256 vs signed manifest)"
-    die "${art} sha256 ${got} != manifest ${want}" $EXIT_INVALID_PARAMS
+    ws_no_verdict "${art} sha256 ${got} != manifest ${want}"
   fi
   SIG_STATUS="VERIFIED (pinned key; sha256 matches)"
-  echo "[INFO]   sha256 matches manifest entry"
+  ws_info "  sha256 matches manifest entry"
 }
 
-fetch_release_asset() {
-  fetch_url "${SPARROW_RELEASE_BASE}/${APP_VERSION}/$1" "$1"
-}
 # Every file goes to $4; the terminal shows at most 5 differences.
 compare_extracted() {
   local listing="$1" oroot="$2" broot="$3" out="$4" rel oh bh
   CMP_TOTAL=$(wc -l < "$listing" | tr -d ' '); CMP_OK=0; CMP_BAD=0
   while IFS= read -r rel; do
     rel="${rel#./}"; oh="(missing)"; bh="(missing)"
-    [[ -f "${oroot}/${rel}" ]] && oh=$(sha256_of "${oroot}/${rel}")
-    [[ -f "${broot}/${rel}" ]] && bh=$(sha256_of "${broot}/${rel}")
+    [[ ! -f "${oroot}/${rel}" ]] || oh=$(ws_sha256 "${oroot}/${rel}")
+    [[ ! -f "${broot}/${rel}" ]] || bh=$(ws_sha256 "${broot}/${rel}")
     if [[ "$oh" == "$bh" ]]; then CMP_OK=$((CMP_OK + 1)); echo "MATCH  ${rel} ${oh}"
     else CMP_BAD=$((CMP_BAD + 1)); echo "DIFFER ${rel} official ${oh} built ${bh}"; fi
   done < "$listing" > "$out"
@@ -532,45 +549,33 @@ MSICMP_END
 # True when the engine runs rootless (container UID 0 = invoking user); asks the engine, not its name.
 is_rootless() {
   local r=""
-  case "$DOCKER_CMD" in
-    *podman) r="$("$DOCKER_CMD" info --format '{{.Host.Security.Rootless}}' 2>/dev/null || true)" ;;
-    *docker) if "$DOCKER_CMD" info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless
+  case "$WS_ENGINE" in
+    podman) r="$(ws_ctr info --format '{{.Host.Security.Rootless}}' 2>/dev/null || true)" ;;
+    docker) if ws_ctr info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless
         then r="true"; else r="false"; fi ;;
   esac
   [[ "$r" == "true" ]]
 }
 
-# Hand the workspace back to the caller (chown 0:0 rootless, numeric uid rootful); never fatal.
-restore_host_owner() {
-  [[ -n "${WORK_DIR}" && -d "${WORK_DIR}" && -n "${DOCKER_CMD}" ]] || return 0
-  "$DOCKER_CMD" image inspect "${HELPER_IMAGE}" >/dev/null 2>&1 || return 0
-  local uid gid
-  uid="$(id -u)"; gid="$(id -g)"
-  if is_rootless; then uid=0; gid=0; fi
-  "$DOCKER_CMD" run --rm -v "${WORK_DIR}:/w" --entrypoint chown "${HELPER_IMAGE}" \
-    -R "${uid}:${gid}" /w >/dev/null 2>&1 \
-    || warn "Could not restore ownership of ${WORK_DIR}; deleting it may need 'podman unshare rm -rf'"
-}
-
 # SSH into the VM via the helper container (host network, 127.0.0.1-only port; this run's 0600 key).
 vm_ssh() {
-  "$DOCKER_CMD" run --rm -i --network host -v "${WORK_DIR}/vm/key:/key:ro" --entrypoint ssh \
+  ws_ctr run --rm -i ${VM_SSH_NAME:+--name "$VM_SSH_NAME"} --network host -v "${WORK_DIR}/vm/key:/key:ro" --entrypoint ssh \
     "${HELPER_IMAGE}" -i /key -p "$VM_PORT" -o BatchMode=yes -o ConnectTimeout=10 \
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
     Docker@127.0.0.1 "$@"
 }
 
-# Missing KVM, golden image or key: environment problem, exit 2, no verdict.
+# Missing KVM, golden image or key: environment problem, no verdict.
 check_vm_prereqs() {
   local g="${WIN_DIR}/golden-2022" f ends
-  [[ -r /dev/kvm && -w /dev/kvm ]] || die "/dev/kvm is not usable by $(id -un) (kvm group?)" $EXIT_INVALID_PARAMS
+  [[ -r /dev/kvm && -w /dev/kvm ]] || ws_no_verdict "/dev/kvm is not usable by $(id -un) (kvm group?)"
   for f in storage/data.qcow2 storage/windows.boot storage2/data2.qcow2; do
-    [[ -r "${g}/${f}" ]] || die "Golden image file missing: ${g}/${f} (see GitLab #984)" $EXIT_INVALID_PARAMS
+    [[ -r "${g}/${f}" ]] || ws_no_verdict "Golden image file missing: ${g}/${f} (see GitLab #984)"
   done
-  [[ -r "${WIN_DIR}/vm-key/ws-windows-vm" ]] || die "VM key not readable: ${WIN_DIR}/vm-key/ws-windows-vm" $EXIT_INVALID_PARAMS
+  [[ -r "${WIN_DIR}/vm-key/ws-windows-vm" ]] || ws_no_verdict "VM key not readable: ${WIN_DIR}/vm-key/ws-windows-vm"
   ends=$(sed -n 's/.*evaluation ends ~\([0-9-]*\).*/\1/p' "${g}/GOLDEN-INFO.txt" 2>/dev/null | head -1)
-  [[ -z "$ends" || ! "$(date -u +%F)" > "$ends" ]] || die "Golden image evaluation ended ${ends}; rebuild it" $EXIT_INVALID_PARAMS
-  echo "[INFO] Golden image: ${g} (evaluation ends ${ends:-unknown})"
+  [[ -z "$ends" || ! "$(date -u +%F)" > "$ends" ]] || ws_no_verdict "Golden image evaluation ended ${ends}; rebuild it"
+  ws_info "Golden image: ${g} (evaluation ends ${ends:-unknown})"
 }
 
 # Throw-away VM: qcow2 overlays in the workspace over the read-only golden disks (same mount paths).
@@ -580,39 +585,43 @@ start_vm() {
   install -m 600 "${WIN_DIR}/vm-key/ws-windows-vm" "${vm}/key"
   cp "${g}"/storage/windows.* "${vm}/storage/" && chmod u+w "${vm}"/storage/windows.*
   is_rootless || u=(--user "$(id -u):$(id -g)")
-  [[ "$DOCKER_CMD" != *podman ]] || x=(--group-add keep-groups)
+  [[ "$WS_ENGINE" != podman ]] || x=(--group-add keep-groups)
   local mounts=(-v "${g}/storage:/golden:ro" -v "${g}/storage2:/golden2:ro")
-  "$DOCKER_CMD" run --rm "${u[@]}" "${mounts[@]}" -v "${vm}:/w" --entrypoint sh "$DOCKUR_IMAGE" -c \
+  ws_ctr run --rm "${u[@]}" "${mounts[@]}" -v "${vm}:/w" --entrypoint sh "$DOCKUR_IMAGE" -c \
     'qemu-img create -q -f qcow2 -b /golden/data.qcow2 -F qcow2 /w/storage/data.qcow2 &&
     qemu-img create -q -f qcow2 -b /golden2/data2.qcow2 -F qcow2 /w/storage2/data2.qcow2' \
-    || die "Could not create the per-run VM disks" $EXIT_INVALID_PARAMS
+    || ws_no_verdict "Could not create the per-run VM disks"
 
-  VM_NAME="ws-sparrow-${RUN_ID}"
-  "$DOCKER_CMD" run -d --name "$VM_NAME" "${x[@]}" "${mounts[@]}" \
+  VM_NAME="ws-sparrow-${WS_RUN_ID}"
+  ws_ctr run -d --name "$VM_NAME" "${x[@]}" "${mounts[@]}" \
     -e VERSION=2022 -e RAM_SIZE=8G -e CPU_CORES=4 -e DISK_SIZE=64G -e DISK2_SIZE=32G -e DISK_FMT=qcow2 \
     -v "${vm}/storage:/storage" -v "${vm}/storage2:/storage2" -p 127.0.0.1::22 \
     --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN "$DOCKUR_IMAGE" >/dev/null \
-    || die "Could not start the Windows VM container" $EXIT_INVALID_PARAMS
-  VM_PORT=$("$DOCKER_CMD" port "$VM_NAME" 22/tcp | head -1 | sed 's/.*://')
-  [[ "$VM_PORT" =~ ^[0-9]+$ ]] || die "No SSH port published for ${VM_NAME}" $EXIT_INVALID_PARAMS
-  echo "[INFO] VM ${VM_NAME} booting; SSH on 127.0.0.1:${VM_PORT}"
+    || ws_no_verdict "Could not start the Windows VM container"
+  VM_PORT=$(ws_ctr port "$VM_NAME" 22/tcp | head -1 | sed 's/.*://')
+  [[ "$VM_PORT" =~ ^[0-9]+$ ]] || ws_no_verdict "No SSH port published for ${VM_NAME}"
+  ws_info "VM ${VM_NAME} booting; SSH on 127.0.0.1:${VM_PORT}"
   for i in $(seq 1 60); do
     if vm_ssh 'type C:\OEM\done.txt' 2>/dev/null | grep -q done; then
-      echo "[INFO] Windows ready (attempt ${i})"; return 0
+      ws_info "Windows ready (attempt ${i})"; return 0
     fi
+    ws_ctr ps -q --filter "name=${VM_NAME}" | grep -q . || ws_no_verdict "The VM container exited during boot"
     sleep 10
   done
-  die "Windows VM did not answer over SSH within 10 minutes" $EXIT_INVALID_PARAMS
+  ws_no_verdict "Windows VM did not answer over SSH within 10 minutes"
 }
 
 # Release workflow in D:\a\sparrow\sparrow: clone, pinned JDK, Gradle from services.gradle.org, jpackage,
-# packageZipDistribution. NO-VERDICT, network errors or no Gradle BUILD FAILED: no YAML.
+# packageZipDistribution. NO-VERDICT lines, a stop with no Gradle BUILD FAILED, or a Gradle failure that is
+# not a compiler/resource diagnostic (ws_gradle_failure_kind): no verdict, no YAML.
 build_in_vm() {
-  local log="${WORK_DIR}/logs/vm-build.log" c
-  echo "[INFO] Building Sparrow ${APP_VERSION} inside the VM (log: logs/vm-build.log)..."
+  local log="${WORK_DIR}/logs/vm-build.log" c kind
+  ws_info "Building Sparrow ${APP_VERSION} inside the VM (log: logs/vm-build.log)..."
+  SSH_NAME="ws-sparrow-ssh-${WS_RUN_ID}"; ws_track_container "$SSH_NAME"
   local jdk_url="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-${JDK_VERSION/+/%2B}/${JDK_ZIP}"
-  sed -e "s/@VER@/${APP_VERSION}/" -e "s|@JDKURL@|${jdk_url}|" -e "s/@JDKSHA@/${JDK_ZIP_SHA256}/" \
-    -e "s/@JDKVER@/${JDK_VERSION}/" << 'PSEOF' | vm_ssh 'powershell -NoProfile -Command -' 2>&1 | tee "$log" &
+  # In the background so INT/TERM run the trap now (it removes the VM); the log, not the ERR trap, judges it.
+  { sed -e "s/@VER@/${APP_VERSION}/g" -e "s|@JDKURL@|${jdk_url}|" -e "s/@JDKSHA@/${JDK_ZIP_SHA256}/" \
+    -e "s/@JDKVER@/${JDK_VERSION}/g" -e "s/@JDKUP@/${JDK_UPSTREAM}/g" << 'PSEOF' | VM_SSH_NAME="$SSH_NAME" vm_ssh 'powershell -NoProfile -Command -' 2>&1 | tee "$log" || true; } &
 $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
 cmd /c "mkdir D:\a\sparrow 2>nul & git clone -q --depth 1 --branch @VER@ --recurse-submodules --shallow-submodules https://github.com/sparrowwallet/sparrow D:\a\sparrow\sparrow 2>&1"
 if ($LASTEXITCODE) { 'NO-VERDICT: clone failed'; exit 1 }
@@ -620,7 +629,8 @@ Set-Location D:\a\sparrow\sparrow
 'COMMIT=' + (git rev-parse HEAD)
 $up=[regex]::Match((Get-Content .github\workflows\package.yaml -Raw),"java-version:\s*'([^']+)'").Groups[1].Value
 'Upstream workflow JDK: ' + $up + '; this script: @JDKVER@'
-if ($up -ne '@JDKVER@'.Split('+')[0]) { 'NO-VERDICT: JDK_MISMATCH: upstream @VER@ uses JDK ' + $up; exit 1 }
+if (-not $up) { 'NO-VERDICT: JDK_UNREAD: no java-version in .github/workflows/package.yaml'; exit 1 }
+if ($up -cne '@JDKUP@') { 'NO-VERDICT: JDK_MISMATCH: upstream @VER@ asks setup-java for ' + $up + ', this script pins @JDKUP@'; exit 1 }
 New-Item -ItemType Directory -Force C:\dl,C:\jdk | Out-Null
 curl.exe -sSfL -o C:\dl\jdk.zip '@JDKURL@'
 if ($LASTEXITCODE) { 'NO-VERDICT: JDK download failed'; exit 1 }
@@ -630,7 +640,7 @@ Expand-Archive C:\dl\jdk.zip C:\jdk -Force
 $env:JAVA_HOME='C:\jdk\jdk-@JDKVER@'; $env:Path=$env:JAVA_HOME + '\bin;' + $env:Path
 $jv=(cmd /c "java -version 2>&1" | Select-Object -First 1)
 'JDK: ' + $jv
-if ($jv -notmatch ('"' + '@JDKVER@'.Split('+')[0] + '"')) { 'NO-VERDICT: java on PATH is not @JDKVER@'; exit 1 }
+if ($jv -notmatch ('"' + [regex]::Escape('@JDKVER@'.Split('+')[0]) + '"')) { 'NO-VERDICT: java on PATH is not @JDKVER@'; exit 1 }
 $props='gradle/wrapper/gradle-wrapper.properties'
 $c=Get-Content $props -Raw
 $v=[regex]::Match($c,'gradle-(\d+\.\d+(?:\.\d+)?)-bin').Groups[1].Value
@@ -647,15 +657,15 @@ PSEOF
   wait "$BUILD_PID" || true
   BUILD_PID=""
   tr -d '\r' < "$log" > "${log}.tmp" && mv "${log}.tmp" "$log"
-  ! grep -q '^NO-VERDICT' "$log" || die "$(grep -m1 '^NO-VERDICT' "$log")"
-  if ! grep -qx 'BUILD-OK' "$log"; then
-    grep -q 'BUILD FAILED' "$log" || die "Stopped before a verdict (no Gradle BUILD FAILED); see logs/vm-build.log"
-    ! grep -qE 'Could not (resolve|GET|download)|UnknownHost|Connection (refused|timed out)' "$log" \
-      || die "Gradle failed on a network error; no verdict. See logs/vm-build.log"
-    ftbfs_die "Gradle build failed inside the VM; see logs/vm-build.log"
-  fi
+  ! grep -q '^NO-VERDICT' "$log" || ws_no_verdict "$(grep -m1 '^NO-VERDICT' "$log")"
   c=$(sed -n 's/^COMMIT=//p' "$log" | head -1)
   [[ ! "$c" =~ ^[0-9a-f]{40}$ ]] || RESOLVED_COMMIT="$c"
+  if grep -q 'BUILD FAILED' "$log" || ! grep -qx 'BUILD-OK' "$log"; then
+    grep -q 'BUILD FAILED' "$log" || ws_no_verdict "Stopped before a verdict (no Gradle BUILD FAILED); see logs/vm-build.log"
+    kind="$(ws_gradle_failure_kind "$log")"
+    [[ "$kind" == source ]] || ws_no_verdict "Gradle failed inside the VM (${kind}), not on a compiler or resource error; see logs/vm-build.log"
+    ftbfs_die "Gradle build failed inside the VM on a compiler or resource error; see logs/vm-build.log"
+  fi
 }
 
 # Copies one artifact out of the VM; a hash mismatch is a tool error.
@@ -663,274 +673,194 @@ fetch_from_vm() {
   local name="$1" dest="$2" want got ps
   want=$(awk -v n="$name" '$1 == "HASH" && $3 == n {print $2}' "${WORK_DIR}/logs/vm-build.log")
   ps=$(printf '$s=[IO.File]::OpenRead(%sD:\\a\\sparrow\\sparrow\\build\\jpackage\\%s%s); $o=[Console]::OpenStandardOutput(); $s.CopyTo($o); $o.Flush()' "'" "$name" "'")
-  vm_ssh "powershell -NoProfile -Command $ps" > "$dest" || die "Could not copy ${name} out of the VM"
-  got=$(sha256_of "$dest")
-  [[ -n "$want" && "$got" == "$want" ]] || die "${name} copied out of the VM is corrupt (${got} vs ${want:-none})"
-  echo "[INFO] ${name} copied out of the VM; sha256 matches Windows' own hash"
+  vm_ssh "powershell -NoProfile -Command $ps" > "$dest" || ws_no_verdict "Could not copy ${name} out of the VM"
+  got=$(ws_sha256 "$dest")
+  [[ -n "$want" && "$got" == "$want" ]] || ws_no_verdict "${name} copied out of the VM is corrupt (${got} vs ${want:-none})"
+  ws_info "${name} copied out of the VM; sha256 matches Windows' own hash"
 }
 
-# EXIT trap: stop the VM, hand the workspace back, delete the per-run disks and key copy.
-cleanup() {
-  [[ -z "$BUILD_PID" ]] || kill "$BUILD_PID" 2>/dev/null || true
+# Run first by ws_on_exit: stop the build, remove the VM, hand the workspace back, delete the per-run
+# disks and key copy.
+# The disks stay if the VM may still be running on them.
+ws_cleanup_hook() {
+  local i vm_gone=1 ids rc
+  [[ -z "$SSH_NAME" ]] || ws_ctr rm -f "$SSH_NAME" >/dev/null 2>&1 || true
+  if [[ -n "$BUILD_PID" ]]; then
+    kill "$BUILD_PID" 2>/dev/null || true
+    for i in $(seq 1 15); do kill -0 "$BUILD_PID" 2>/dev/null || break; sleep 1; done
+    kill -0 "$BUILD_PID" 2>/dev/null || wait "$BUILD_PID" 2>/dev/null || true
+  fi
+  # Only a successful, empty listing proves the VM is gone; a failed query keeps the disks.
   if [[ -n "$VM_NAME" ]]; then
-    "$DOCKER_CMD" rm -f "$VM_NAME" >/dev/null 2>&1 || warn "Could not remove container ${VM_NAME}"
+    ws_ctr rm -f "$VM_NAME" >/dev/null 2>&1 || true
+    rc=0; ids="$(ws_ctr ps -aq --filter "name=^${VM_NAME}\$" 2>/dev/null)" || rc=$?
+    [[ "$rc" == 0 && -z "$ids" ]] || vm_gone=0
   fi
-  restore_host_owner
-  rm -rf "${WORK_DIR}/vm" 2>/dev/null || warn "Could not delete ${WORK_DIR}/vm"
+  [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]] || return 0
+  ws_hand_back
+  if [[ "$vm_gone" == 1 ]]; then rm -rf "${WORK_DIR}/vm" 2>/dev/null || ws_warn "Could not delete ${WORK_DIR}/vm"
+  else ws_warn "Container ${VM_NAME} not removed; kept ${WORK_DIR}/vm. Remove both by hand."; fi
 }
 
+# ftbfs keeps the verified official hash (YAML hashes + appHash) so ABS can file it.
 ftbfs_die() {
-  keep_existing_results
-  printf 'script_version: %s\nverdict: ftbfs\nnotes: "%s"\n' "$SCRIPT_VERSION" "$1" > "$RESULTS_FILE"
-  die "$1" $EXIT_BUILD_FAILED
+  ws_error "$1"
+  [[ "$OFFICIAL_SHA" =~ ^[0-9a-f]{64}$ ]] || ws_no_verdict "No verified official hash for the ftbfs result"
+  ws_write_yaml ftbfs "$1 Tag ${APP_VERSION}, commit ${RESOLVED_COMMIT}." "$OFFICIAL_SHA"
+  ws_results_block "$APP_ID" N/A "$APP_VERSION" N/A ftbfs "${OFFICIAL_SHA:-N/A}" "$RESOLVED_COMMIT" \
+    "Sparrow-${APP_VERSION}.${APP_TYPE} - ${APP_ARCH} - not built (ftbfs)"$'\n'"manifest signature: ${SIG_STATUS}"
+  exit "$WS_EXIT_FAIL"
 }
+
 build_and_verify_windows() {
-  local version_component execution_dir
-  version_component=$(sanitize_component "$APP_VERSION")
-  execution_dir="$(pwd -P)"
-  RUN_ID="$(date +%s)-$$"
-  RESULTS_FILE="${execution_dir}/COMPARISON_RESULTS.yaml"
-  keep_existing_results
-
-  # New workspace per run in the caller's directory (per-run-workspace-guideline.md).
-  if [[ -n "$CUSTOM_WORK_DIR" ]]; then
-    WORK_DIR="$CUSTOM_WORK_DIR"
-  else
-    WORK_DIR="${execution_dir}/sparrowwindows_verification_${version_component}_${APP_TYPE}_${RUN_ID}"
-    mkdir "$WORK_DIR" || die "Could not create ${WORK_DIR}" $EXIT_INVALID_PARAMS
-  fi
-
-  local log_dir="${WORK_DIR}/logs"
-  local official_dir="${WORK_DIR}/official"
-  local built_dir="${WORK_DIR}/built"
-
-  mkdir -p "$WORK_DIR" "$log_dir" "$official_dir" "$built_dir"
+  ws_workspace sparrowwindows "$APP_VERSION" "$APP_TYPE"
+  WORK_DIR="$WS_WORKDIR"
+  local log_dir="${WORK_DIR}/logs" official_dir="${WORK_DIR}/official" built_dir="${WORK_DIR}/built"
+  mkdir -p "$log_dir" "$official_dir" "$built_dir"
   cd "$WORK_DIR"
-  # Cleanup on every exit; a stopped run (130) writes no YAML.
-  trap cleanup EXIT
-  trap 'exit 130' INT TERM
 
   echo "======================================================"
   echo "Sparrow Desktop v${APP_VERSION} — Windows ${APP_TYPE^^} Verification"
   echo "======================================================"
   echo ""
 
-  if ! "$DOCKER_CMD" image inspect "${HELPER_IMAGE}" >/dev/null 2>&1; then
-    build_helper
-  fi
+  ws_ctr image inspect "${HELPER_IMAGE}" >/dev/null 2>&1 || build_helper
+  # Use the image ID from here on: another run re-tagging the name can't swap it mid-run.
+  HELPER_IMAGE="$(ws_ctr image inspect --format '{{.Id}}' "$HELPER_IMAGE")" || ws_no_verdict "Helper image not found"
+  WS_CHOWN_IMAGE="$HELPER_IMAGE"
   write_comparator
 
   local oname="Sparrow-${APP_VERSION}.${APP_TYPE}"
   local otgt="${official_dir}/${oname}"
-
   if [[ -n "$BINARY_PATH" ]]; then
-    echo "[INFO] Using provided ${APP_TYPE^^}: $(basename "$BINARY_PATH")"
+    ws_info "Using provided ${APP_TYPE^^}: $(basename "$BINARY_PATH")"
     cp "$BINARY_PATH" "$otgt"
   else
-    echo "[INFO] Downloading ${oname}..."
-    fetch_release_asset "$oname" \
-      || die "Could not download ${oname}" $EXIT_INVALID_PARAMS
+    ws_info "Downloading ${oname}..."
+    fetch_release_asset "$oname"
     BINARY_SOURCE="downloaded from sparrowwallet/sparrow releases"
-    echo "[INFO] Downloaded $(sha256_of "$otgt")"
+    ws_info "Downloaded $(ws_sha256 "$otgt")"
   fi
-
   verify_official_signature "$oname"
+  OFFICIAL_SHA="$(ws_sha256 "$otgt")"
 
-  echo "[INFO] JDK: Temurin ${JDK_VERSION}, downloaded into the VM and sha256-checked (${JDK_ZIP_SHA256})"
+  ws_info "JDK: Temurin ${JDK_VERSION}, downloaded into the VM and sha256-checked (${JDK_ZIP_SHA256})"
   start_vm
   build_in_vm
   local built_type_dir="${built_dir}/${APP_TYPE}"
   mkdir -p "$built_type_dir"
   fetch_from_vm "$oname" "${built_type_dir}/${oname}"
-  "$DOCKER_CMD" rm -f "$VM_NAME" >/dev/null 2>&1 && VM_NAME=""
+  ws_ctr rm -f "$VM_NAME" >/dev/null 2>&1 && VM_NAME=""
+  BUILT_FILE="${built_type_dir}/${oname}"
+  OFFICIAL_FILE="$otgt"
 
   echo ""
-  local msi_match=0 whole_match=0
+  local msi_match=0 whole_match=0 ozs bzs
+  ozs=$(ws_sha256 "$otgt")
+  bzs=$(ws_sha256 "$BUILT_FILE")
+  ws_info "${APP_TYPE^^} official SHA256: ${ozs}"
+  ws_info "${APP_TYPE^^} built    SHA256: ${bzs}"
+  [[ "$ozs" != "$bzs" ]] || whole_match=1
 
   if [[ "$APP_TYPE" == "zip" ]]; then
-    echo "[INFO] === ZIP Comparison ==="
-    local built_zip_file
-    built_zip_file=$(find "$built_type_dir" -name "*.zip" | head -1)
-    [[ -n "$built_zip_file" ]] || die "Built ZIP not found; no verdict"
-
-    local ozs bzs
-    ozs=$(sha256_of "$otgt")
-    bzs=$(sha256_of "$built_zip_file")
-    echo "[INFO] ZIP official SHA256: $ozs"
-    echo "[INFO] ZIP built    SHA256: $bzs"
-    [[ "$ozs" == "$bzs" ]] && whole_match=1
-
+    ws_section "ZIP Comparison"
     local official_zip_extract="${WORK_DIR}/official-zip-extracted"
     local built_zip_extract="${WORK_DIR}/built-zip-extracted"
     mkdir -p "$official_zip_extract" "$built_zip_extract"
-    unzip -q "$otgt" -d "$official_zip_extract"
-    unzip -q "$built_zip_file" -d "$built_zip_extract"
+    helper_c unzip -q "official/${oname}" -d official-zip-extracted || ws_no_verdict "Could not unzip the official ZIP"
+    helper_c unzip -q "built/zip/${oname}" -d built-zip-extracted || ws_no_verdict "Could not unzip the built ZIP"
 
     local zip_union="${WORK_DIR}/zip-union-files.txt"
     { (cd "$official_zip_extract" && find . -type f); (cd "$built_zip_extract" && find . -type f); } \
       | sort -u > "$zip_union"
-    echo "[INFO] $(wc -l < "$zip_union" | tr -d ' ') files to verify (union of both extractions)"
+    ws_info "$(wc -l < "$zip_union" | tr -d ' ') files to verify (union of both extractions)"
     echo ""
     compare_extracted "$zip_union" "$official_zip_extract" "$built_zip_extract" "${log_dir}/zip-comparison.txt"
     rm -f "$zip_union"
+    ws_info "ZIP: ${CMP_OK}/${CMP_TOTAL} files verified"
+    if [[ "$CMP_BAD" -eq 0 ]]; then ws_info "ZIP: ALL FILES MATCH"
+    else ws_info "ZIP: MISMATCH — ${CMP_BAD} difference(s)"; fi
 
-    echo "[INFO] ZIP: ${CMP_OK}/${CMP_TOTAL} files verified"
-    if [[ "$CMP_BAD" -eq 0 ]]; then
-      echo "[INFO] ZIP: ALL FILES MATCH"
+  elif [[ "$whole_match" -eq 1 ]]; then
+    ws_section "MSI Comparison"
+    msi_match=1
+    ws_info "MSI: SHA256 MATCH - installers are byte-identical"
+  else
+    ws_section "MSI Comparison"
+    ws_info "MSI: SHA256 differs; running normalized full-database comparison"
+    local bn; bn=$(basename "$BUILT_FILE")
+    ws_ctr run --rm -v "${WORK_DIR}:/work" "${HELPER_IMAGE}" bash -c "
+      7z x -tCompound /work/official/${oname} -o/work/ex-official -y >/dev/null 2>&1 &&
+      7z x -tCompound /work/built/msi/${bn} -o/work/ex-built -y >/dev/null 2>&1" \
+      || ws_no_verdict "MSI extraction failed"
+    [[ -n "$(ls -A "${WORK_DIR}/ex-official" 2>/dev/null)" && -n "$(ls -A "${WORK_DIR}/ex-built" 2>/dev/null)" ]] \
+      || ws_no_verdict "MSI extraction produced no streams"
+
+    echo ""
+    local cmp_rc=0
+    ws_ctr run --rm -v "${WORK_DIR}:/work" "${HELPER_IMAGE}" \
+      python3 /work/msicmp.py /work/ex-official /work/ex-built \
+       "/work/official/${oname}" "/work/built/msi/${bn}" \
+      > "${log_dir}/msi-compare.txt" 2>&1 || cmp_rc=$?
+    # At most 5 difference lines on the terminal; full output in logs/msi-compare.txt.
+    awk -v logfile="${log_dir}/msi-compare.txt" '
+      /^  ! / { d++; if (d > 5) next }
+      { print }
+      END { if (d > 5) printf "    ... and %d more difference line(s); full output: %s\n", d - 5, logfile }
+    ' "${log_dir}/msi-compare.txt"
+    echo ""
+    if [[ "$cmp_rc" -eq 0 ]]; then
+      msi_match=1
+      ws_info "MSI: no differences beyond the allowlist in streams, tables or container."
+    elif [[ "$cmp_rc" -eq 1 ]]; then
+      ws_info "MSI: DIFFERENCES REMAIN after normalization (listed above)."
     else
-      echo "[INFO] ZIP: MISMATCH — ${CMP_BAD} difference(s)"
-    fi
-
-  elif [[ "$APP_TYPE" == "msi" ]]; then
-    echo "[INFO] === MSI Comparison ==="
-    local built_msi_file
-    built_msi_file=$(find "$built_type_dir" -name "*.msi" | head -1)
-    [[ -n "$built_msi_file" ]] || die "Built MSI not found; no verdict"
-
-    local official_msi_sha built_msi_sha
-    official_msi_sha=$(sha256_of "$otgt")
-    built_msi_sha=$(sha256_of "$built_msi_file")
-    echo "[INFO] MSI official SHA256: ${official_msi_sha}"
-    echo "[INFO] MSI built    SHA256: ${built_msi_sha}"
-    if [[ "$official_msi_sha" == "$built_msi_sha" ]]; then
-      whole_match=1; msi_match=1
-      echo "[INFO] MSI: SHA256 MATCH - installers are byte-identical"
-    else
-      echo "[INFO] MSI: SHA256 differs; running normalized full-database comparison"
-      local bn; bn=$(basename "$built_msi_file")
-      "$DOCKER_CMD" run --rm -v "${WORK_DIR}:/work" "${HELPER_IMAGE}" bash -c "
-        7z x -tCompound /work/official/${oname} -o/work/ex-official -y >/dev/null 2>&1 &&
-        7z x -tCompound /work/built/msi/${bn} -o/work/ex-built -y >/dev/null 2>&1" \
-        || die "MSI extraction failed; no verdict"
-      [[ -n "$(ls -A "${WORK_DIR}/ex-official" 2>/dev/null)" && -n "$(ls -A "${WORK_DIR}/ex-built" 2>/dev/null)" ]] \
-        || die "MSI extraction produced no streams; no verdict"
-
-      echo ""
-      local cmp_rc=0
-      "$DOCKER_CMD" run --rm -v "${WORK_DIR}:/work" "${HELPER_IMAGE}" \
-        python3 /work/msicmp.py /work/ex-official /work/ex-built \
-         "/work/official/${oname}" "/work/built/msi/${bn}" \
-        > "${log_dir}/msi-compare.txt" 2>&1 || cmp_rc=$?
-      # At most 5 difference lines on the terminal; full output in logs/msi-compare.txt.
-      awk -v logfile="${log_dir}/msi-compare.txt" '
-        /^  ! / { d++; if (d > 5) next }
-        { print }
-        END { if (d > 5) printf "    ... and %d more difference line(s); full output: %s\n", d - 5, logfile }
-      ' "${log_dir}/msi-compare.txt"
-      echo ""
-      if [[ "$cmp_rc" -eq 0 ]]; then
-        msi_match=1
-        echo "[INFO] MSI: no differences beyond the allowlist in streams, tables or container."
-      elif [[ "$cmp_rc" -eq 1 ]]; then
-        echo "[INFO] MSI: DIFFERENCES REMAIN after normalization (listed above)."
-      else
-        die "MSI comparator failed (exit ${cmp_rc}); tool error, no verdict"
-      fi
+      ws_no_verdict "MSI comparator failed (exit ${cmp_rc}); tool error"
     fi
   fi
 
   echo ""
   local verdict note
-  if [[ "$APP_TYPE" == "msi" ]]; then
-    if [[ "$whole_match" -eq 1 ]]; then
-      verdict="reproducible"
-      note="The two installers are byte-identical."
-    elif [[ "$msi_match" -eq 1 ]]; then
-      verdict="reproducible"
-      note="No differences beyond the allowlist (Authenticode signature, PackageCode, build timestamps, table row order, string-pool order); streams, tables, cabinet and container all accounted for. Not byte-identical: ours is unsigned."
-    else
-      verdict="not_reproducible"
-      note="Differences remained after normalizing the allowlisted classes; listed in the recording."
-    fi
+  if [[ "$whole_match" -eq 1 ]]; then
+    verdict="reproducible"
+    note="The two ${APP_TYPE^^} files are byte-identical."
+  elif [[ "$APP_TYPE" == "msi" && "$msi_match" -eq 1 ]]; then
+    verdict="reproducible"
+    note="No differences beyond the allowlist (Authenticode signature, PackageCode, build timestamps, table row order, string-pool order); streams, tables, cabinet and container all accounted for. Not byte-identical: ours is unsigned."
+  elif [[ "$APP_TYPE" == "msi" ]]; then
+    verdict="not_reproducible"
+    note="Differences remained after normalizing the allowlisted classes; listed in the recording."
   else
-    if [[ "$whole_match" -eq 1 ]]; then
-      verdict="reproducible"
-      note="ZIP archives are byte-identical."
-    else
-      verdict="not_reproducible"
-      note="ZIP archives are not byte-identical; Sparrow disables file timestamps here, so byte equality is expected."
-    fi
+    verdict="not_reproducible"
+    note="ZIP archives are not byte-identical; Sparrow disables file timestamps here, so byte equality is expected."
   fi
+  ws_write_yaml "$verdict" "${note}
+Built in a Windows Server 2022 VM (dockurr/windows ${DOCKUR_IMAGE##*@}) at D:\\a\\sparrow\\sparrow: tag ${APP_VERSION}, commit ${RESOLVED_COMMIT}, Temurin ${JDK_VERSION} (zip sha256 ${JDK_ZIP_SHA256}), gradlew jpackage + packageZipDistribution. Official ${oname}: ${BINARY_SOURCE}; manifest signature ${SIG_STATUS}.
+artifact_identical=$([[ "$whole_match" -eq 1 ]] && echo true || echo false)" "$ozs"
 
-  keep_existing_results
-  printf 'script_version: %s\nverdict: %s\nnotes: |\n  %s\n  artifact_identical=%s\n' \
-    "$SCRIPT_VERSION" "$verdict" "$note" \
-    "$([[ "$whole_match" -eq 1 ]] && echo true || echo false)" > "$RESULTS_FILE"
-
-  display_results
-}
-# Hash legend, outside the Begin/End markers.
-print_hash_legend() {
-  echo ""
-  echo "HASH LEGEND"
-  echo "  appHash     official ${APP_TYPE^^} as distributed - THIS is the hash to publish."
-  echo "  builtHash   our rebuild; localizes a failure, not a verdict. Never publish alone."
-  echo "  scriptHash  this script: which tooling produced these results."
+  display_results "$oname" "$ozs" "$bzs"
 }
 
-# Standardized summary (verification-result-summary-format.md).
-emit_verification_summary() {
-  local yaml_verdict summary_verdict
-  yaml_verdict=$(grep "^verdict:" "$RESULTS_FILE" | cut -d' ' -f2)
-  case "$yaml_verdict" in
-    reproducible)     summary_verdict="reproducible" ;;
-    not_reproducible) summary_verdict="differences found" ;;
-    *)                summary_verdict="$yaml_verdict" ;;
-  esac
-
-  local official_artifact built_artifact official_sha built_sha
-  official_artifact="${WORK_DIR}/official/Sparrow-${APP_VERSION}.${APP_TYPE}"
-  built_artifact=$(find "${WORK_DIR}/built/${APP_TYPE}" -name "*.${APP_TYPE}" 2>/dev/null | head -1)
-  official_sha=$(sha256_of "$official_artifact")
-  built_sha=$(sha256_of "${built_artifact:-/nonexistent}")
-
-  print_hash_legend
-
+display_results() {
+  local oname="$1" ozs="$2" bzs="$3" verdict d m="0 (DOESN'T MATCH)"
   echo ""
-  echo "===== Begin Results ====="
-  echo "appId:          ${APP_ID}"
-  echo "signer:         N/A"
-  echo "apkVersionName: ${APP_VERSION}"
-  echo "apkVersionCode: N/A"
-  echo "verdict:        ${summary_verdict}"
-  echo "appHash:        ${official_sha}"
-  echo "commit:         ${RESOLVED_COMMIT}"
-  echo "scriptVersion:  ${SCRIPT_VERSION}"
-  echo "scriptHash:     ${SCRIPT_SHA256:-N/A}"
+  echo "======================================================"
+  echo "RESULTS"
+  echo "======================================================"
+  cat "$WS_RESULTS_FILE"
   echo ""
-
-  local match_flag=0 match_word="DOESN'T MATCH" matches=0 mismatches=1
-  if [[ "$official_sha" == "$built_sha" && "$official_sha" != "N/A" ]]; then
-    match_flag=1; match_word="MATCHES"; matches=1; mismatches=0
-  fi
-  echo "Diff:"
-  echo "BUILDS MATCH BINARIES"
-  echo "Sparrow-${APP_VERSION}.${APP_TYPE} - ${APP_ARCH} - ${built_sha} - ${match_flag} (${match_word})"
-  echo ""
-  echo "SUMMARY"
-  echo "total: 1"
-  echo "matches: ${matches}"
-  echo "mismatches: ${mismatches}"
-  echo ""
-  echo "Revision, tag (and its signature):"
-  echo "tag:            ${APP_VERSION}"
-  echo "commit:         ${RESOLVED_COMMIT}"
-  echo ""
-  echo "Signature Summary:"
-  echo "official artifact: ${BINARY_SOURCE}"
-  echo "manifest signature: ${SIG_STATUS}"
-  echo "pinned key: ${SPARROW_KEY_FPR} (Craig Raw)"
-  echo ""
-  echo "===== End Results ====="
-  [[ "$APP_TYPE" != "msi" || "$match_flag" -eq 1 ]] || echo "Full MSI comparison: ${WORK_DIR}/logs/msi-compare.txt"
-
-  # Diff investigation commands (format doc section 7).
-  local ex_official ex_built
-  if [[ "$APP_TYPE" == "msi" ]]; then
-    ex_official="${WORK_DIR}/ex-official"; ex_built="${WORK_DIR}/ex-built"
-  else
-    ex_official="${WORK_DIR}/official-zip-extracted"; ex_built="${WORK_DIR}/built-zip-extracted"
-  fi
+  verdict="$(awk '/^verdict:/{print $2}' "$WS_RESULTS_FILE")"
+  [[ "$ozs" != "$bzs" ]] || m="1 (MATCHES)"
+  d="${oname} - ${APP_ARCH} - built ${bzs} - ${m}"$'\n\n'
+  d+="Revision, tag (and its signature):"$'\n'"tag:            ${APP_VERSION}"$'\n'"commit:         ${RESOLVED_COMMIT}"$'\n\n'
+  d+="Signature Summary:"$'\n'"official artifact: ${BINARY_SOURCE}"$'\n'"manifest signature: ${SIG_STATUS}"$'\n'
+  d+="pinned key: ${SPARROW_KEY_FPR} (Craig Raw)"$'\n'"[WARNING] Tag and commit signatures not checked by this script"
+  ws_results_block "$APP_ID" N/A "$APP_VERSION" N/A "$verdict" "$ozs" "$RESOLVED_COMMIT" "$d"
+  echo "appHash = SHA-256 of the official ${APP_TYPE^^} as downloaded (or given with --binary); publish this one."
+  echo "libHash = SHA-256 of the shared library this run loaded; never publish it as the app's hash."
+  [[ "$APP_TYPE" != "msi" || "$ozs" == "$bzs" ]] || echo "Full MSI comparison: ${WORK_DIR}/logs/msi-compare.txt"
+  local ex_official="${WORK_DIR}/official-zip-extracted" ex_built="${WORK_DIR}/built-zip-extracted"
+  [[ "$APP_TYPE" != "msi" ]] || { ex_official="${WORK_DIR}/ex-official"; ex_built="${WORK_DIR}/ex-built"; }
   echo ""
   echo "Run a full"
   if [[ -d "$ex_official" && -d "$ex_built" ]]; then
@@ -938,113 +868,92 @@ emit_verification_summary() {
     echo "meld $ex_official $ex_built"
     echo "or"
   fi
-  echo "diffoscope \"$official_artifact\" \"${built_artifact:-missing}\""
+  echo "diffoscope \"$OFFICIAL_FILE\" \"$BUILT_FILE\""
   echo "for more details."
-}
-
-display_results() {
+  echo "YAML: $WS_RESULTS_FILE"
   echo ""
-  echo "======================================================"
-  echo "RESULTS"
-  echo "======================================================"
-  cat "$RESULTS_FILE"
-  echo ""
-  echo "YAML: $RESULTS_FILE"
-
-  emit_verification_summary
-  echo ""
-
-  local verdict
-  verdict=$(grep "^verdict:" "$RESULTS_FILE" | cut -d' ' -f2)
-
   if [[ "$verdict" == "reproducible" ]]; then
     echo "✅ VERDICT: REPRODUCIBLE"
-    echo "Exit code: $EXIT_SUCCESS"
-    exit $EXIT_SUCCESS
-  else
-    echo "❌ VERDICT: NOT REPRODUCIBLE"
-    echo "Exit code: $EXIT_BUILD_FAILED"
-    exit $EXIT_BUILD_FAILED
+    exit "$WS_EXIT_OK"
   fi
+  echo "❌ VERDICT: NOT REPRODUCIBLE"
+  exit "$WS_EXIT_FAIL"
 }
+
+show_help() {
+  cat << EOF
+Usage: $(basename "$0") --version VERSION --arch x86_64-windows --type msi|zip [--binary FILE]
+  --binary FILE      official installer; if omitted it is downloaded and --type is required.
+                     Always checked against the signed release manifest first.
+  --windows-dir DIR  golden image and VM key (default /var/lib/walletscrutiny-windows)
+  --no-verify-signature  skip the manifest signature check (the YAML records it)
+  Ignored: --apk --quiet --keep-container --no-cache. Unknown parameters warn and are ignored.
+  The YAML goes next to this script; the per-run workspace goes in the current directory.
+EOF
+}
+
 parse_arguments() {
-  if [[ $# -eq 0 ]]; then
-    echo "Usage: $0 --version VERSION --arch x86_64-windows --type msi|zip [--binary FILE]"
-    echo "  --binary FILE   official installer; if omitted it is downloaded and"
-    echo "                  --type is required. Always checked against the signed"
-    echo "                  release manifest first."
-    echo "  --windows-dir DIR  golden image and VM key (default /var/lib/walletscrutiny-windows)"
-    echo "  Optional: --work-dir DIR --quiet --no-verify-signature"
-    exit $EXIT_INVALID_PARAMS
-  fi
+  [[ $# -gt 0 ]] || { show_help; exit "$WS_EXIT_INVALID"; }
   while [[ $# -gt 0 ]]; do
     case $1 in
-      --version) require_value "$1" "${2:-}"; APP_VERSION="$2"; shift 2 ;;
-      --arch)    require_value "$1" "${2:-}"; APP_ARCH="$2"; shift 2 ;;
-      --type)    require_value "$1" "${2:-}"; APP_TYPE="$2"; shift 2 ;;
-      --binary)  require_value "$1" "${2:-}"; BINARY_PATH="$2"; shift 2 ;;
-      --work-dir) require_value "$1" "${2:-}"; CUSTOM_WORK_DIR="$2"; shift 2 ;;
-      --windows-dir) require_value "$1" "${2:-}"; WIN_DIR="$2"; shift 2 ;;
+      --version) ws_require_value "$1" "${2:-}"; APP_VERSION="$2"; shift 2 ;;
+      --arch)    ws_require_value "$1" "${2:-}"; APP_ARCH="$2"; shift 2 ;;
+      --type)    ws_require_value "$1" "${2:-}"; APP_TYPE="$2"; shift 2 ;;
+      --binary)  ws_require_value "$1" "${2:-}"; BINARY_PATH="$2"; shift 2 ;;
+      --windows-dir) ws_require_value "$1" "${2:-}"; WIN_DIR="$2"; shift 2 ;;
       --apk)
         if [[ $# -ge 2 && "${2:-}" != --* ]]; then shift 2; else shift; fi ;;
       --no-verify-signature) SKIP_SIG_VERIFY=true; shift ;;
       --keep-container|--quiet|--no-cache) shift ;;
-      *) warn "Ignoring unknown parameter: $1"; shift ;;
+      -h|--help) show_help; exit "$WS_EXIT_OK" ;;
+      *) ws_unknown_arg "$@"; shift "$WS_SHIFT" ;;
     esac
   done
 
-  [[ -n "$APP_VERSION" ]] || die "Missing required parameter: --version" $EXIT_INVALID_PARAMS
-  [[ "$APP_VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || die "Invalid --version '$APP_VERSION'" $EXIT_INVALID_PARAMS
-  [[ -n "$APP_ARCH" ]] || die "Missing required parameter: --arch" $EXIT_INVALID_PARAMS
-  is_windows_arch "$APP_ARCH" || die "--arch '$APP_ARCH' is not a Windows arch; Linux types are handled by sparrowdesktop_build.sh" $EXIT_INVALID_PARAMS
+  WIN_DIR="$(realpath -m -- "$WIN_DIR")"
+  [[ -n "$APP_VERSION" ]] || ws_invalid "Missing required parameter: --version"
+  [[ "$APP_VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || ws_invalid "Invalid --version '$APP_VERSION'"
+  [[ -n "$APP_ARCH" ]] || ws_invalid "Missing required parameter: --arch"
+  is_windows_arch "$APP_ARCH" || ws_invalid "--arch '$APP_ARCH' is not a Windows arch; Linux types are handled by sparrowdesktop_build.sh"
   # Without --binary, --type must be explicit.
   if [[ -z "$BINARY_PATH" ]]; then
     case "$APP_TYPE" in
       msi|zip) ;;
-      "") die "--type msi|zip is required when --binary is not given" $EXIT_INVALID_PARAMS ;;
-      *) die "Invalid --type '$APP_TYPE' (must be msi or zip)" $EXIT_INVALID_PARAMS ;;
+      "") ws_invalid "--type msi|zip is required when --binary is not given" ;;
+      *) ws_invalid "Invalid --type '$APP_TYPE' (must be msi or zip)" ;;
     esac
     return 0
   fi
 
-  [[ -e "$BINARY_PATH" ]] || die "--binary path does not exist: $BINARY_PATH" $EXIT_INVALID_PARAMS
-
+  [[ -f "$BINARY_PATH" ]] || ws_invalid "--binary is not a file: $BINARY_PATH"
+  BINARY_PATH="$(realpath -m -- "$BINARY_PATH")"
   local bname; bname=$(basename "$BINARY_PATH")
   if [[ -z "$APP_TYPE" ]]; then
     case "$bname" in
       *.msi) APP_TYPE="msi" ;;
       *.zip) APP_TYPE="zip" ;;
-      *) die "--binary '$bname' must be .msi or .zip" $EXIT_INVALID_PARAMS ;;
+      *) ws_invalid "--binary '$bname' must be .msi or .zip" ;;
     esac
   else
     case "$APP_TYPE" in
-      msi) [[ "$bname" == *.msi ]] || die "--type msi but --binary '$bname' is not .msi" $EXIT_INVALID_PARAMS ;;
-      zip) [[ "$bname" == *.zip ]] || die "--type zip but --binary '$bname' is not .zip" $EXIT_INVALID_PARAMS ;;
-      *) die "Invalid --type '$APP_TYPE' (must be msi or zip)" $EXIT_INVALID_PARAMS ;;
+      msi) [[ "$bname" == *.msi ]] || ws_invalid "--type msi but --binary '$bname' is not .msi" ;;
+      zip) [[ "$bname" == *.zip ]] || ws_invalid "--type zip but --binary '$bname' is not .zip" ;;
+      *) ws_invalid "Invalid --type '$APP_TYPE' (must be msi or zip)" ;;
     esac
   fi
 }
 
 main() {
-  if [[ "${EUID}" -eq 0 ]]; then
-    echo "ERROR: Do not run this script as root; run it as a normal user." >&2
-    exit $EXIT_INVALID_PARAMS
-  fi
-
-  echo ""
   echo "======================================================"
   echo "Sparrow Windows (MSI/ZIP) Reproducible Build Verifier ${SCRIPT_VERSION}"
   echo "======================================================"
   echo ""
-
-  # Self-identify first (script-version-and-hash.md).
-  SCRIPT_SHA256="$(sha256_of "$SCRIPT_PATH")"
-  echo "[INFO] Script:  $(basename "$SCRIPT_PATH") ${SCRIPT_VERSION}"
-  echo "[INFO]         sha256: ${SCRIPT_SHA256}"
-
+  ws_refuse_root
+  ws_install_traps
   parse_arguments "$@"
+  ws_results_init
+  ws_engine
   check_vm_prereqs
-  detect_container_cmd
   build_and_verify_windows
 }
 
