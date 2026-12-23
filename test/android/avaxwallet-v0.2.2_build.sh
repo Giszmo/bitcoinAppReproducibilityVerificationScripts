@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# avaxwallet-v0.2.1_build.sh - Avax (Core Wallet by Ava Labs) Android reproducible build verification
-# Version:          v0.2.1
-# Last modified by: Claude Opus 5.5 for Danny Garcia
-# Last modified on: 2026-11-27
+# avaxwallet-v0.2.2_build.sh - Avax (Core Wallet by Ava Labs) Android reproducible build verification
+# Version:          v0.2.2
+# Last modified by: Claude Opus 5.6 for Danny Garcia
+# Last modified on: 2026-12-23
 # Organization:     WalletScrutiny.com
 # App ID:           com.avaxwallet
 # Project:          https://github.com/ava-labs/core-mobile (packages/core-mobile)
@@ -12,13 +12,14 @@
 # Steps: Core ships Android through Google Play only, so --binary (Play split dir or one APK) is required.
 #   Builds the highest <version>-rcN tag (Bitrise `android` workflow) unless --commit: yarn install
 #   --immutable && yarn setup, .env.production, google-services.json, versionName/Code in build.gradle,
-#   CI=true (R8), ccache as Bitrise Build Cache, gradlew :app:bundleExternalRelease, bundletool splits
-#   for a device spec from the official split names. Unsigned, source not patched. .env, Firebase values
-#   and build paths are read back from the official APK. Every accepted difference is earned by a named
-#   check. Library ws-rb-core (#1023); build-lock.json from the Gradle cache (#1000) never changes the verdict.
+#   CI=true (R8), ccache as Bitrise unless the official libs name their checkout, gradlew :app:bundleExternalRelease, bundletool splits
+#   for a device spec from the official split names. Unsigned, source not patched. .env and Firebase values
+#   are read back from the official APK, build paths too if its native libs record them (else defaults).
+#   Every accepted difference is earned by a named check; a tool failure gives no verdict (#1036).
+#   Library ws-rb-core (#1023); build-lock.json from the Gradle cache (#1000) never changes the verdict.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_VERSION="v0.2.1"
+SCRIPT_VERSION="v0.2.2"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"; SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
 echo "$(basename "$SCRIPT_PATH") $SCRIPT_VERSION sha256:${SCRIPT_SHA256}"
@@ -69,8 +70,8 @@ DEF_SRC="/bitrise/src"; DEF_GRADLE="/root/.gradle"; SDK_DIR="/opt/android-sdk-li
 BUNDLETOOL_VERSION="1.18.3"
 BUNDLETOOL_SHA256="a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
 APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
-BUILDLOCK_REV="6eb3c49f860de9b6fbe152cb0c71dd9a4413a979"
-BUILDLOCK_SHA256="fc1d41a45cd1fb455edab9478078c827937761c85966272f4487930f718f8812"
+BUILDLOCK_REV="0a995d9fa779ac6083b30a5269a689643d6b26b2"
+BUILDLOCK_SHA256="9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97"
 APT_SNAPSHOT="20261101T000000Z"   # snapshot.debian.org: same apt packages on every run
 
 phase()   { printf '\n== %s ==\n  %s\n' "$*" "$(date)"; }
@@ -152,8 +153,9 @@ fi
 
 ws_results_init   # one run per folder; a stale YAML is removed here, after --help
 ws_engine
-# Rootless podman + cgroupfs can't set memory limits: --memory (MEM_LIMIT, default 24g) is docker only.
-MEM_ARGS=(); if [[ "$WS_ENGINE" == docker ]]; then MEM_LIMIT="${MEM_LIMIT-24g}"; [[ -z "$MEM_LIMIT" ]] || MEM_ARGS=(--memory="$MEM_LIMIT"); fi
+# MEM_LIMIT sets --memory on both engines; unset: 24g on docker, no limit on podman.
+[[ "$WS_ENGINE" == docker ]] && MEM_LIMIT="${MEM_LIMIT-24g}"
+MEM_ARGS=(); [[ -z "${MEM_LIMIT:-}" ]] || MEM_ARGS=(--memory="$MEM_LIMIT")
 # Every container is named and tracked, so the exit trap stops it if the run ends early.
 CN="avaxwallet-${WS_RUN_ID}"
 for c in meta build render pair lock; do ws_track_container "${CN}-${c}"; done
@@ -180,7 +182,7 @@ cat <<EOF
 EOF
 
 phase "SETUP: BUILD CONTAINER IMAGE"
-# Node 20.19.0, JDK 17 = bitrise.yml; SDK 36, build-tools 36.0.0, NDK 27.1.12297006 = android/build.gradle;
+# Node 20.19.0, JDK 17 = bitrise.yml; SDK 36, build-tools, NDK = android/build.gradle;
 # SDK path = Bitrise stack; apt packages = _build-android, from a Debian snapshot. SDK writable for AGP.
 cat > "${CTX}/Dockerfile" <<DOCKERFILE_END
 FROM docker.io/library/node:20.19.0-bookworm@sha256:a5fb035ac1dff34a4ecaea85f90f7321185695d3fd22c12ba12f4535a4647cc5
@@ -204,7 +206,7 @@ RUN cd /opt && curl -fsSL -o apktool.jar https://github.com/iBotPeaches/Apktool/
   && echo "${APKTOOL_SHA256}  apktool.jar" | sha256sum -c - \\
   && curl -fsSL -o bundletool.jar https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar \\
   && echo "${BUNDLETOOL_SHA256}  bundletool.jar" | sha256sum -c - && chmod 0644 apktool.jar bundletool.jar
-# ccache 4.13.2 = what bitrise-build-cache-cli installs for activate-build-cache-for-react-native.
+# ccache version = what bitrise-build-cache-cli installs.
 RUN cd /tmp && curl -fsSL -o cc.tgz https://github.com/ccache/ccache/releases/download/v4.13.2/ccache-4.13.2-linux-x86_64-glibc.tar.gz \\
   && echo "e531303ffded7ddf0f275674d866f6ac1ad89148c235346e7b12c3c915d15f56  cc.tgz" | sha256sum -c - \\
   && tar -xzf cc.tgz && install -m 0755 ccache-4.13.2-linux-x86_64-glibc/ccache /usr/local/bin/ccache && rm -rf cc.tgz ccache-4.13.2-*
@@ -274,7 +276,7 @@ main="$(basename "${OFFICIAL[0]}")"
 IFS='|' read -r _ pkg vname vcode main_split main_abis min_sdk signer _ dev_ip split_req <<<"$(grep "^${main}|" "${META}/apks.txt" | head -1 || true)"
 [[ "$(awk -F'|' '$2 != "'"$APP_ID"'"' "${META}/apks.txt" | wc -l)" -eq 0 && -n "$pkg" ]] || inv "Not every official APK is ${APP_ID} (see [META] lines)"
 [[ -z "$main_split" ]] || inv "${main} declares split '${main_split}'"
-[[ -n "$vname" && "$vcode" =~ ^[0-9]+$ ]] || nov "Could not read versionName/versionCode from ${main}."
+[[ -n "$vname" && -n "$signer" && "$vcode" =~ ^[0-9]+$ ]] || nov "Could not read version or signer from ${main}."
 [[ "$vname" =~ ^[0-9][0-9A-Za-z._-]*$ ]] || nov "Unexpected versionName '${vname}' in ${main}."
 [[ "$MODE" == apk && "${split_req:-0}" -gt 0 ]] && inv "${main} requires config splits (isSplitRequired); pass the whole split directory"
 if [[ -n "$want_abi" && "$MODE" == apk ]]; then
@@ -283,9 +285,11 @@ fi
 app_hash="$(sha256of "${OFFICIAL[0]}")"
 [[ -n "$version_arg" && "$version_arg" != "$vname" ]] && ws_warn "--version ${version_arg} ignored: ${main} says ${vname}"
 inp() { sed -n "s/^$1=//p" "${META}/inputs.txt" | grep -v '^$' | head -1 || true; }
-SRC_ROOT="$(inp src_root)"; GRADLE_HOME="$(inp gradle_home)"; sdk_seen="$(inp sdk_root)"
-[[ "$SRC_ROOT" =~ ^/[A-Za-z0-9._/-]+$ && "${SRC_ROOT}/" != */../* ]] || { ws_warn "No checkout path found in the official native libs; using ${DEF_SRC}"; SRC_ROOT="$DEF_SRC"; }
-[[ "$GRADLE_HOME" =~ ^/[A-Za-z0-9._/-]+$ && "${GRADLE_HOME}/" != */../* ]] || { ws_warn "No Gradle home found in the official native libs; using ${DEF_GRADLE}"; GRADLE_HOME="$DEF_GRADLE"; }
+SRC_ROOT="$(inp src_root)"; cc_note="ccache with CCACHE_BASEDIR as Bitrise"; [[ -z "$SRC_ROOT" ]] || cc_note="no ccache: official libs name their checkout"; GRADLE_HOME="$(inp gradle_home)"; sdk_seen="$(inp sdk_root)"
+src_from="from the official native libs"; gh_from="$src_from"; dflt="default, no usable path in the official native libs"
+[[ "$SRC_ROOT" =~ ^/[A-Za-z0-9._/-]+$ && "${SRC_ROOT}/" != */../* ]] || { SRC_ROOT="$DEF_SRC"; src_from="$dflt"; }
+[[ "$GRADLE_HOME" =~ ^/[A-Za-z0-9._/-]+$ && "${GRADLE_HOME}/" != */../* ]] || { GRADLE_HOME="$DEF_GRADLE"; gh_from="$dflt"; }
+paths_note="checkout ${SRC_ROOT} (${src_from}), Gradle home ${GRADLE_HOME} (${gh_from}), SDK ${SDK_DIR} (official native libs: ${sdk_seen:-none named})"
 [[ -n "$sdk_seen" && "$sdk_seen" != "$SDK_DIR" ]] && ws_warn "Official native libs name SDK root ${sdk_seen}; this image uses ${SDK_DIR}"
 
 BLD="${WS}/built"; CMP="${WS}/comparison"
@@ -293,7 +297,7 @@ mkdir -p "$BLD" "$CMP" "${WS}/src" "${WS}/gradle-home" || nov "Cannot populate w
 ws_ok "${APP_ID} ${vname} (versionCode ${vcode})"
 ws_info "Workspace: ${WS}"
 ws_info "${main} SHA-256 ${app_hash}; signer ${signer:-?}"
-ws_info "Build paths from the official native libs: checkout ${SRC_ROOT}, Gradle home ${GRADLE_HOME}, SDK ${sdk_seen:-not seen}"
+ws_info "Build paths: ${paths_note}"
 n_env="$(grep -c '=' "${META}/dotenv.recovered" 2>/dev/null || true)"
 ws_info ".env.production recovered from ${main}: ${n_env:-0} keys ($(cut -d= -f1 "${META}/dotenv.recovered" 2>/dev/null | paste -sd' ' - || true))"
 ws_info "Firebase values recovered: $(grep -E '^[a-z_A-Z]+=.+' "${META}/inputs.txt" | cut -d= -f1 | grep -vE '^(src_root|gradle_home|sdk_root)$' | paste -sd' ' - || true)"
@@ -327,11 +331,10 @@ echo "  commit signature: ${sig:-none}"
 echo "  node $(node --version), $(java -version 2>&1 | head -1)"
 # exit 5 = network, 6 = killed, 7 = a recipe step outside the source build (all no verdict);
 # exit 3 = a build step failed: the host calls it ftbfs only for a compiler or resource error.
-# Step output goes to the terminal too, so the recording carries the whole build log.
 run() { echo "=== $1 === $(date)"; shift; "$@" 2>&1 | tee /out/step.log; local rc=${PIPESTATUS[0]}; cat /out/step.log >> /out/build.log
   (( rc == 0 )) && return 0
   (( rc >= 128 )) && { echo "FATAL: step killed by signal $((rc-128)) (memory?)"; exit 6; }
-  grep -qE 'No space left on device|java\.lang\.OutOfMemoryError|daemon disappeared unexpectedly|Killed signal terminated program|exit value 137' /out/step.log && { echo "FATAL: step killed, out of memory or disk"; exit 6; }
+  grep -qE '[Nn]o space left on device|Disk quota exceeded|Cannot allocate memory|insufficient memory for the Java|heap out of memory|java\.lang\.OutOfMemoryError|daemon disappeared unexpectedly|Killed signal terminated program|exit value 137' /out/step.log && { echo "FATAL: step killed, out of memory or disk"; exit 6; }
   if grep -qE "$NETRE" /out/step.log; then echo "FATAL: step failed on the network"; exit 5; fi; echo "FATAL: step failed"; exit 3; }
 # bitrise.yml runs on CI=true; app/build.gradle enables R8 only when CI == 'true'.
 export CI=true
@@ -345,6 +348,7 @@ run "yarn setup" "${Y[@]}" setup
 cd packages/core-mobile || r7 "no packages/core-mobile"
 find app/utils/api/generated -type f 2>/dev/null | sort | xargs -r sha256sum > /out/codegen.sha256
 echo "  OpenAPI codegen output: $(wc -l < /out/codegen.sha256) files, combined $(sha256sum /out/codegen.sha256 | cut -c1-16)"
+[[ -s /out/codegen.sha256 ]] || r7 "OpenAPI codegen wrote no files"
 # scripts/bitrise/setEnv.sh: ENVIRONMENT=production, APP_TITLE "Core Mobile" -> .env.production, external Firebase.
 cp /m/dotenv.recovered .env || r7 .env
 if [[ -f /dotenv ]]; then
@@ -376,15 +380,17 @@ grep -nE '^[[:space:]]*version(Code|Name) ' android/app/build.gradle | sed 's/^/
 export ANDROID_USER_HOME="${HOME}/.android"; mkdir -p "$ANDROID_USER_HOME" || r7 ANDROID_USER_HOME
 # sentry.gradle uploads source maps to upstream's Sentry account; its own switch skips only the upload.
 export SENTRY_DISABLE_AUTO_UPLOAD=true
-# Bitrise activate-build-cache-for-react-native: C/C++ through ccache, CCACHE_BASEDIR = checkout,
-# CCACHE_NOHASHDIR=true (paths become relative: __FILE__, debug info, build IDs). Fresh local cache.
-export CCACHE_BASEDIR="$SRC" CCACHE_NOHASHDIR=true CCACHE_COMPILERCHECK=content CCACHE_DIR=/tmp/h/ccache
+# Bitrise activate-build-cache-for-react-native: ccache makes checkout paths relative (__FILE__, build IDs).
+# Official libs that name their checkout were built without it (1.0.45: a Mac), so then neither do we.
+cc=1; ! grep -q '^src_root=.' /m/inputs.txt || cc=; echo "  ccache: ${cc:-off}"
+if [[ $cc ]]; then export CCACHE_BASEDIR="$SRC" CCACHE_NOHASHDIR=true CCACHE_COMPILERCHECK=content CCACHE_DIR=/tmp/h/ccache
 export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
-ccache -z >/dev/null; echo "  $(ccache --version | head -1), CCACHE_BASEDIR=${CCACHE_BASEDIR}"
+ccache -z >/dev/null; echo "  $(ccache --version | head -1), CCACHE_BASEDIR=${CCACHE_BASEDIR}"; fi
 cd android || r7 "no android/"
+echo "  committed gradle-wrapper.jar sha256 $(sha256sum gradle/wrapper/gradle-wrapper.jar | cut -c1-64)"
 run "gradle :app:bundleExternalRelease -PreactNativeArchitectures=${ARCHS}" ./gradlew :app:bundleExternalRelease --no-daemon "-PreactNativeArchitectures=${ARCHS}"
-ccache -s -v > /out/ccache-stats.txt 2>&1; ncc="$(ccache --print-stats 2>/dev/null | awk -F'\t' '$1 ~ /^(cache_miss|direct_cache_hit|preprocessed_cache_hit)$/ {s+=$2} END {print s+0}')"
-echo "  ccache saw ${ncc} compilations (built/ccache-stats.txt)"; [[ "$ncc" -gt 0 ]] || echo "  WARNING: no compilation went through ccache; native paths will not match Bitrise"
+[[ -z $cc ]] || { ccache -s -v > /out/ccache-stats.txt 2>&1; ncc="$(ccache --print-stats 2>/dev/null | awk -F'\t' '$1 ~ /^(cache_miss|direct_cache_hit|preprocessed_cache_hit)$/ {s+=$2} END {print s+0}')"
+echo "  ccache saw ${ncc} compilations (built/ccache-stats.txt)"; [[ "$ncc" -gt 0 ]] || r7 "ccache saw no compilation"; }
 cp app/build/outputs/bundle/externalRelease/app-external-release.aab /out/app-release.aab || r7 "no app-external-release.aab"
 sha256sum /out/app-release.aab | sed 's/^/  /'
 echo "=== build complete $(date) ==="
@@ -394,21 +400,22 @@ NET_ARGS=()
 if [[ "$dev_ip" =~ ^(10\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+$ && "${dev_ip##*.}" != 1 ]]; then
   NET="ws-avaxwallet-net-${WS_RUN_ID}"
   if ws_ctr network create --subnet "${dev_ip%.*}.0/24" "$NET" >/dev/null 2>&1; then NET_ARGS=(--network "$NET" --ip "$dev_ip")
-  else ws_warn "Could not create a ${dev_ip%.*}.0/24 network; react_native_dev_server_ip will hold this container's address"; NET=""; fi
+  else NET=""; nov "Could not create the ${dev_ip%.*}.0/24 network that react_native_dev_server_ip needs (subnet in use?)."; fi
 fi
 DOT_ARGS=(); [[ -n "$dotenv_arg" ]] && DOT_ARGS=(-v "${dotenv_arg}:/dotenv:ro")
 ws_info "Container build (typically 60-150 min)"
-# Source and Gradle home at the paths the official native libs record.
+# In the background, so a stop ends it at once: bash defers a trap while a foreground command runs.
 BRC=0
-crun build "${NET_ARGS[@]}" "${DOT_ARGS[@]}" -e "GRADLE_USER_HOME=${GRADLE_HOME}" \
+{ crun build "${NET_ARGS[@]}" "${DOT_ARGS[@]}" -e "GRADLE_USER_HOME=${GRADLE_HOME}" \
   -v "${WS}/src:${SRC_ROOT}" -v "${WS}/gradle-home:${GRADLE_HOME}" -v "${META}:/m:ro" \
   -v "${BLD}:/out" -v "${CTX}/build.sh:/build.sh:ro" "$IMG" \
-  bash /build.sh "$vname" "$REPO_URL" "$commit_arg" "$MODE" "$vcode" "$SRC_ROOT" "$app_env" "$rn_archs" 2>&1 | tee "${BLD}/container.log" || BRC=${PIPESTATUS[0]}
+  bash /build.sh "$vname" "$REPO_URL" "$commit_arg" "$MODE" "$vcode" "$SRC_ROOT" "$app_env" "$rn_archs" 2>&1 | tee "${BLD}/container.log" || exit "${PIPESTATUS[0]}"; } &
+wait $! || BRC=$?
 if [[ $BRC -ne 0 ]]; then
   [[ $BRC -eq 4 ]] && nov "No source revision for ${vname} (no tag ${vname}-rcN; see built/container.log); nothing was built."
   [[ $BRC -eq 5 ]] && nov "Clone, checkout or a download failed on the network (see built/container.log); not a verdict on the source."
   [[ $BRC -eq 6 ]] && nov "A build step was killed or ran out of memory/disk (raise MEM_LIMIT or free space; see built/container.log); not a verdict on the source."
-  [[ $BRC -eq 7 ]] && nov "A recipe step outside the source build failed (google-services.json, layout or bundle path; see built/container.log)."
+  [[ $BRC -eq 7 ]] && nov "A recipe step outside the source build failed (see FATAL in built/container.log)."
   [[ $BRC -eq 3 ]] || nov "Build container failed outside the build (exit ${BRC}: runtime); not a verdict on the source."
   kind="$(ws_gradle_failure_kind "${BLD}/step.log")"
   [[ "$kind" == source ]] || nov "A build step failed (${kind}): no compiler or resource error, so not a verdict on the source (see built/step.log)."
@@ -427,19 +434,21 @@ if crun lock -v "${CTX}:/c" "$IMG" curl -fsSL --max-time 60 -o /c/ws-buildlock.s
     bash /ws-buildlock.sh --out /bl --gradle-home /gh --src /src --app-id "$APP_ID" --version "$vname" --platform android \
     --commit "$commit" > "${WS}/build-lock.log" 2>&1 || bl_rc=$?
   bl_n="$(grep -o '"ecosystem": *"gradle"' "${BL_DIR}/build-lock.json" 2>/dev/null | wc -l || true)"
+  js_n="$(grep -o '"ecosystem": *"npm"' "${BL_DIR}/build-lock.json" 2>/dev/null | wc -l || true)"
   if [[ $bl_rc -eq 0 && "${bl_n:-0}" -gt 0 ]]; then BUILD_LOCK_FILE="${BL_DIR}/build-lock.json"
-    ws_ok "build-lock.json: ${BUILD_LOCK_FILE} (${bl_n} Gradle artifacts, sha256 $(sha256of "$BUILD_LOCK_FILE"))"
+    ws_ok "build-lock.json: ${BUILD_LOCK_FILE} (${bl_n} Gradle artifacts, ${js_n} JavaScript packages, sha256 $(sha256of "$BUILD_LOCK_FILE"))"
   else ws_warn "No usable build-lock.json (exit ${bl_rc}; see ${WS}/build-lock.log)"; fi
 else ws_warn "build-lock skipped: no ws-buildlock.sh with the expected sha256"; fi
 
 section "Rendering the app bundle with bundletool ${BUNDLETOOL_VERSION}"
 declare -a PAIRS=()   # "official-path|built-path"
-if [[ "$MODE" == apk ]]; then
-  crun render -v "${BLD}:/out" "$IMG" bash -c 'set -e; rm -rf /out/rendered; mkdir -p /out/rendered
-    java -jar /opt/bundletool.jar build-apks --bundle=/out/app-release.aab --output=/out/rendered/built.apks --mode=universal \
+render() { crun render -v "${BLD}:/out" "$IMG" bash -c 'set -e; rm -rf /out/rendered; mkdir -p /out/rendered; p="$1"; shift
+    java -jar /opt/bundletool.jar build-apks --bundle=/out/app-release.aab --output=/out/rendered/built.apks "$@" \
       --aapt2=$ANDROID_HOME/build-tools/36.0.0/aapt2 --overwrite
-    cd /out/rendered && unzip -q -o built.apks universal.apk && ls' 2>&1 | tee "${BLD}/bundletool.log" | sed 's/^/  /' \
-    || nov "bundletool rendering failed (tooling, see built/bundletool.log)."
+    cd /out/rendered && unzip -q -o built.apks "$p" && find . -name "*.apk"' _ "$@" 2>&1 | tee "${BLD}/bundletool.log" | sed 's/^/  /' \
+    || nov "bundletool rendering failed (tooling, see built/bundletool.log)."; }
+if [[ "$MODE" == apk ]]; then
+  render universal.apk --mode=universal
   PAIRS=("${OFFICIAL[0]}|${BLD}/rendered/universal.apk"); echo "  ${main} <-> rendered/universal.apk"
 else
   ABIS=(); DEN=""; LOCS=()
@@ -458,11 +467,7 @@ else
   abij="$(printf '"%s",' "${ABIS[@]}")"; locj="$(printf '"%s",' "${LOCS[@]}")"
   printf '{"supportedAbis":[%s],"supportedLocales":[%s],"screenDensity":%s,"sdkVersion":%s}\n' "${abij%,}" "${locj%,}" "$DEN" "$SDK" > "${BLD}/device-spec.json"
   echo "  device-spec: $(cat "${BLD}/device-spec.json")"
-  crun render -v "${BLD}:/out" "$IMG" bash -c 'set -e; rm -rf /out/rendered; mkdir -p /out/rendered
-    java -jar /opt/bundletool.jar build-apks --bundle=/out/app-release.aab --output=/out/rendered/built.apks \
-      --device-spec=/out/device-spec.json --aapt2=$ANDROID_HOME/build-tools/36.0.0/aapt2 --overwrite
-    cd /out/rendered && unzip -q -o built.apks "splits/*.apk" && ls splits/' 2>&1 | tee "${BLD}/bundletool.log" | sed 's/^/  /' \
-    || nov "bundletool rendering failed (tooling, see built/bundletool.log)."
+  render "splits/*.apk" --device-spec=/out/device-spec.json
   prc=0
   crun pair -v "${OFFICIAL_DIR}:/official:ro" -v "${BLD}:/out" "$IMG" bash -c '
     BT=$ANDROID_HOME/build-tools/36.0.0
@@ -489,9 +494,10 @@ set -uo pipefail
 o=/official.apk; b=/built.apk; tag="$1"; out=/out
 BT="$ANDROID_HOME/build-tools/36.0.0"; AAPT2="$BT/aapt2"; APKTOOL="java -jar /opt/apktool.jar"
 rm -rf /tmp/o /tmp/b; mkdir -p /tmp/o /tmp/b
-# A failed unzip or diff must never read as "no differences" (exit before the summary -> host fails).
+# A failed tool must never read as "no differences" nor as a difference: exit before the summary -> no verdict.
+fatal() { echo "FATAL: $1 ($tag)"; exit 3; }
 unzip -q -o "$o" -d /tmp/o; r1=$?; unzip -q -o "$b" -d /tmp/b; r2=$?
-(( r1 < 2 && r2 < 2 )) && [[ -n $(find /tmp/o -type f -print -quit) && -n $(find /tmp/b -type f -print -quit) ]] || { echo "FATAL: unzip failed ($tag: $r1/$r2)"; exit 3; }
+(( r1 < 2 && r2 < 2 )) && [[ -n $(find /tmp/o -type f -print -quit) && -n $(find /tmp/b -type f -print -quit) ]] || fatal "unzip failed: $r1/$r2"
 echo "  official: $(sha256sum "$o" | cut -c1-64)  ($(find /tmp/o -type f | wc -l) entries)"
 echo "  built:    $(sha256sum "$b" | cut -c1-64)  ($(find /tmp/b -type f | wc -l) entries)"
 # diff -rq reports a one-sided directory as one line; expand it so every file is judged by name.
@@ -501,8 +507,8 @@ expand_dirs() { while IFS= read -r l; do
     if [[ -d "$r/$p" ]]; then (cd "$r" && find "$p" -type f | sort | sed "s|^|Only in $r: |"); else printf 'Only in %s: %s\n' "$r" "$p"; fi
     continue; fi
   printf '%s\n' "$l"; done; }
-raw="$(diff -rq /tmp/o /tmp/b)"; rc=$?; (( rc < 2 )) || { echo "FATAL: diff failed ($tag: rc $rc)"; exit 3; }
-raw="$(expand_dirs <<<"$raw")" || { echo "FATAL: expand_dirs failed ($tag)"; exit 3; }; printf '%s\n' "$raw" | grep -v '^$' > "$out/diff_${tag}.txt"
+raw="$(diff -rq /tmp/o /tmp/b)"; rc=$?; (( rc < 2 )) || fatal "diff failed: rc $rc"
+raw="$(expand_dirs <<<"$raw")" || fatal "expand_dirs failed"; printf '%s\n' "$raw" | grep -v '^$' > "$out/diff_${tag}.txt"
 n=$(printf '%s\n' "$raw" | grep -vc '^$')
 # Native library evidence per differing .so (both sides): compiler stamp, build path.
 : > "$out/native_${tag}.txt"; nso=0; nsm=0
@@ -523,7 +529,8 @@ c_stamp=$(grep -cx 'Only in /tmp/o: stamp-cert-sha256' <<<"$raw"); c_mani=$(grep
 a_sign=$c_sign; a_stamp=0; a_mani=0; a_arsc=0
 [[ $c_sign -gt 0 ]] && echo "      signing: ${c_sign} official-only root META-INF signature entr(ies); the rebuilt splits are unsigned"
 if [[ $c_stamp -gt 0 ]]; then
-  if [[ "$(stat -c%s /tmp/o/stamp-cert-sha256 2>/dev/null)" == "32" ]] && grep -q 'Verified for SourceStamp: true' <<<"$("$BT/apksigner" verify --verbose "$o" 2>/dev/null)"; then
+  st="$("$BT/apksigner" verify --verbose "$o" 2>&1)"; grep -qE '^(Verifies|DOES NOT VERIFY)' <<<"$st" || fatal "apksigner gave no result"
+  if [[ "$(stat -c%s /tmp/o/stamp-cert-sha256 2>/dev/null)" == "32" ]] && grep -q 'Verified for SourceStamp: true' <<<"$st"; then
     a_stamp=$c_stamp; echo "      stamp: official-only 32-byte stamp-cert-sha256, apksigner SourceStamp OK (Play injects it)"
   else echo "      stamp: NOT EARNED -> material"; fi
 fi
@@ -531,7 +538,7 @@ fi
 # Play URL, stamp.type = STAMP_TYPE_DISTRIBUTION_APK, vending.derived.apk.id = number); the rest must equal built.
 if [[ $c_mani -gt 0 ]]; then
   "$AAPT2" dump xmltree --file AndroidManifest.xml "$o" > /tmp/mo.txt 2>/dev/null && "$AAPT2" dump xmltree --file AndroidManifest.xml "$b" > /tmp/mb.txt 2>/dev/null \
-    && [[ -s /tmp/mo.txt && -s /tmp/mb.txt ]]; mrc=$?
+    && [[ -s /tmp/mo.txt && -s /tmp/mb.txt ]] || fatal "aapt2 manifest dump failed"
   diff /tmp/mo.txt /tmp/mb.txt > "$out/diff_manifest_${tag}.txt"
   awk -v Q='"' 'function flush() { if (n) { if (n == 3 && ((nm == "com.android.stamp.source" && vl == Q "https://play.google.com/store" Q) || (nm == "com.android.stamp.type" && vl == Q "STAMP_TYPE_DISTRIBUTION_APK" Q) || (nm == "com.android.vending.derived.apk.id" && vl ~ /^[0-9]+$/))) k++; else printf "%s", buf }; n = 0; buf = "" }
     { match($0, /^ */); i = RLENGTH; if (n && i <= bi) flush() }
@@ -541,21 +548,21 @@ if [[ $c_mani -gt 0 ]]; then
       else if (s ~ /android:value\(0x[0-9a-f]+\)=/) { sub(/.*android:value\(0x[0-9a-f]+\)=/, "", s); sub(/ \(Raw: .*$/, "", s); vl = s }
       next }
     { print }
-    END { flush(); print k + 0 > "/tmp/mk.txt" }' /tmp/mo.txt > /tmp/mos.txt; arc=$?
+    END { flush(); print k + 0 > "/tmp/mk.txt" }' /tmp/mo.txt > /tmp/mos.txt || fatal "manifest awk failed"
   k="$(cat /tmp/mk.txt 2>/dev/null)"
-  if [[ $mrc -eq 0 && $arc -eq 0 && "${k:-0}" -gt 0 ]] && cmp -s /tmp/mos.txt /tmp/mb.txt; then
+  if [[ "${k:-0}" -gt 0 ]] && cmp -s /tmp/mos.txt /tmp/mb.txt; then
     a_mani=$c_mani; echo "      manifest: equal after removing ${k} official-only Play meta-data block(s) with allowed values"
   else echo "      manifest: NOT EARNED -> material (diff_manifest_${tag}.txt)"; fi
 fi
 # D6: resources.arsc is judged only after apktool decodes both sides of this split.
 if [[ $c_arsc -gt 0 ]]; then
-  if rm -rf /tmp/do /tmp/db && $APKTOOL d -f --no-src --no-debug-info --frame-path /tmp/afw -o /tmp/do "$o" >/dev/null 2>&1 \
-     && $APKTOOL d -f --no-src --no-debug-info --frame-path /tmp/afw -o /tmp/db "$b" >/dev/null 2>&1 && [[ -d /tmp/do/res && -d /tmp/db/res ]]; then
-    rd="$(diff -r /tmp/do/res /tmp/db/res)"; rdrc=$?; printf '%s\n' "$rd" > "$out/diff_resources_decoded_${tag}.txt"
-    if (( rdrc == 0 )); then a_arsc=$c_arsc; echo "      arsc: apktool-decoded res/ IDENTICAL (binary packing artifact)"
-    elif (( rdrc > 1 )); then echo "      arsc: NOT EARNED (decoded diff failed, rc $rdrc) -> material"
-    else echo "      arsc: decoded res/ differs -> material (diff_resources_decoded_${tag}.txt)"; fi
-  else echo "      arsc: NOT EARNED (apktool decode failed) -> material"; fi
+  rm -rf /tmp/do /tmp/db
+  for x in o b; do $APKTOOL d -f --no-src --no-debug-info --frame-path /tmp/afw -o /tmp/d$x "${!x}" > /tmp/at.txt 2>&1 && [[ -d /tmp/d$x/res ]] \
+    || { tail -3 /tmp/at.txt; fatal "apktool decode of ${!x} failed"; }; done
+  rd="$(diff -r /tmp/do/res /tmp/db/res)"; rdrc=$?; (( rdrc < 2 )) || fatal "decoded diff failed: rc $rdrc"
+  printf '%s\n' "$rd" > "$out/diff_resources_decoded_${tag}.txt"
+  if (( rdrc == 0 )); then a_arsc=$c_arsc; echo "      arsc: apktool-decoded res/ IDENTICAL (binary packing artifact)"
+  else echo "      arsc: decoded res/ differs -> material (diff_resources_decoded_${tag}.txt)"; fi
 fi
 printf '%s\n' "$raw" | grep -q 'baseline\.prof' && echo "      baseline.prof: never auto-accepted (embeds dex checksums) -> material"
 acc=$((a_sign+a_stamp+a_mani+a_arsc)); un=$((n-acc)); [[ $un -lt 0 ]] && un=0
@@ -587,7 +594,7 @@ cat <<EOF
  Raw differences:      ${tot_raw}
  Accepted (earned):    ${tot_acc}
  UNACCOUNTED:          ${tot_un}   <- the verdict is judged on this alone
- Diff lists:           ${rel_ws}/comparison/diff_*.txt, native_*.txt, diff_manifest_*.txt, diff_resources_decoded_*.txt
+ Diff lists:           ${rel_ws}/comparison/diff_*.txt, native_*.txt
  Build logs:           ${rel_ws}/built/build.log, container.log; codegen hashes: built/codegen.sha256
 EOF
 if [[ "$tot_raw" -gt 0 ]]; then
@@ -595,15 +602,15 @@ if [[ "$tot_raw" -gt 0 ]]; then
   cat "${DIFFS[@]}" 2>/dev/null | grep -v '^$' | head -5 | cut -c1-160 | sed 's/^/   /' || true
 fi
 n_skip="$(grep -c 'SKIP' "${BLD}/build.log" 2>/dev/null || true)"
-echo " Upstream fidelity: CI=true and ccache CCACHE_BASEDIR (as Bitrise); 'SKIP' lines in build.log: ${n_skip:-0}"
+echo " Upstream fidelity: CI=true, ${cc_note}; 'SKIP' lines in build.log: ${n_skip:-0}"
 if [[ "$tot_un" -eq 0 ]]; then verdict="reproducible"; rc=0; head_line="BUILDS MATCH BINARIES"
 else verdict="not_reproducible"; rc=1; head_line="BUILDS DO NOT MATCH BINARIES"; fi
 tagnote="tag ${tag} = ${tag_commit}"; [[ "$tag_commit" != "$commit" ]] && tagnote+=" (NOT the built commit)"
 dot_note="recovered from ${main}"; [[ -n "$dotenv_arg" ]] && dot_note+=", overridden by --dotenv"
 ws_write_yaml "$verdict" "${APP_ID} ${vname} (versionCode ${vcode}; ${MODE}) built from ${commit} (${rev_source}); ${tagnote}; rc tags: ${rc_tags:-none}.
-Upstream Bitrise android workflow steps (yarn install --immutable, yarn setup, gradle :app:bundleExternalRelease, CI=true, ccache with CCACHE_BASEDIR as activate-build-cache-for-react-native); -PreactNativeArchitectures=${rn_archs} assumed from the android-internal workflow; APP_ENV ${app_env}.
-Unpinned inputs: the rc tag Play promoted is not recorded anywhere public, and postinstall generates API clients from live schema URLs. Either can change the build output; any difference they cause is counted, not accepted.
-.env.production ${dot_note}; google-services.json and build paths recovered from the official APK.
+Bitrise android workflow steps (yarn install --immutable, yarn setup, gradle :app:bundleExternalRelease, CI=true, ${cc_note}); -PreactNativeArchitectures=${rn_archs} as android-internal; APP_ENV ${app_env}.
+Unpinned inputs: the rc tag Play promoted is not public, and postinstall generates API clients from live schema URLs. Any difference they cause is counted, not accepted.
+.env.production ${dot_note}; google-services.json recovered from the official APK. Build paths: ${paths_note}.
 Official ${main} SHA-256 ${app_hash}, signer ${signer:-unknown}.
 ${pair_notes}
 Totals: raw ${tot_raw}, accepted ${tot_acc}, unaccounted ${tot_un}."
@@ -619,7 +626,7 @@ Commit signature: ${commit_sig:-unknown} (checked against GitHub's web-flow key 
 echo ""
 echo "Hash legend: appHash = SHA-256 of the official ${main} exactly as supplied (publish this one)."
 echo "Diff-line hashes: the rebuilt, unsigned bundletool splits (evidence only)."
-echo "Release inputs: .env.production ${dot_note}; APP_ENV ${app_env}; Firebase values, dev IP ${dev_ip:-none} and build paths from ${main}"
+echo "Release inputs: .env.production ${dot_note}; APP_ENV ${app_env}; Firebase values, dev IP ${dev_ip:-none} from ${main}; build paths: ${paths_note}"
 [[ -z "$BUILD_LOCK_FILE" ]] || echo "build-lock.json (attach as output file): ${BUILD_LOCK_FILE}"
 echo "Workspace: ${WS}"
 exit "$rc"
