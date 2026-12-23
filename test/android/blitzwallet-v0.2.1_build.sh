@@ -1,28 +1,27 @@
 #!/usr/bin/env bash
-# blitzwallet-v0.2.0_build.sh - Blitz Wallet (com.blitzwallet) Android reproducible build verification
-# Version:          v0.2.0
-# Last modified by: Claude Opus 5.5 for Danny Garcia
-# Last modified on: 2026-12-15
+# blitzwallet-v0.2.1_build.sh - Blitz Wallet (com.blitzwallet) Android reproducible build verification
+# Version:          v0.2.1
+# Last modified by: Claude Opus 5.6 for Danny Garcia
+# Last modified on: 2026-12-23
 # Organization:     WalletScrutiny.com
 # App ID:           com.blitzwallet
 # Project:          https://github.com/BlitzWallet/BlitzWallet
 # Disclaimer: provided as-is, without warranty. Review before running. This is not a security audit.
-# Steps: read the official APK(s) by content (any file names); find the revision whose
-#   android/app/build.gradle holds the APK's versionName and versionCode (pinned per release, else a
-#   matching tag Android-v<version>, else the only matching commit); build it the way the developer's
-#   package.json scripts do, at the paths the official native libraries record (upstream has no
-#   release CI): yarn install --immutable, then
+# Steps: read the official APK(s) by content; find the revision whose android/app/build.gradle holds
+#   their versionName and versionCode (pinned, else tag Android-v<version>, else the only matching
+#   commit); build it as package.json's scripts do, at the paths the official native libraries record
+#   (upstream has no release CI): yarn install --immutable, then
 #   - Google Play split set: ./gradlew bundleRelease (playstoreBuild), render every split the set
 #     holds with bundletool, compare split by split;
-#   - GitHub release APK (arm64-v8a split or universal): ./gradlew assembleRelease (apkBuild);
+#   - GitHub release APK (arm64-v8a or universal): ./gradlew assembleRelease (apkBuild);
 #   compare every ZIP entry, write results. Library ws-rb-core (#1023); build-lock.json (#1000).
 #   .env is not public: the JS bundle is built without it and its difference is counted.
 #   At exit the run's source tree and Gradle home (~24 GB) are removed; WS_KEEP=1 keeps them.
 # Changelog: script-notes/android/com.blitzwallet/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
 
-SCRIPT_NAME="blitzwallet-v0.2.0_build.sh"
-SCRIPT_VERSION="v0.2.0"
+SCRIPT_NAME="blitzwallet-v0.2.1_build.sh"
+SCRIPT_VERSION="v0.2.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -87,17 +86,13 @@ ws_lib_load
 APP_ID="com.blitzwallet"
 REPO_URL="https://github.com/BlitzWallet/BlitzWallet.git"
 API_URL="https://api.github.com/repos/BlitzWallet/BlitzWallet/releases/tags"
-# Revisions checked by hand, "<versionName>-<versionCode>=<commit>". 0.7.17 (148): no tag holds it
-# (Android-v0.7.17 is 0.7.18/149); versionCode 148 spans 050b8699..75ad7b30, and the official dex has
-# no expo-blur/expo-background-task classes, which 75ad7b30 removed. It is the last commit with 148.
-declare -A REV_PIN=([0.7.17-148]=75ad7b30f5bcc4cf37d051512fefbb5f2feae6ec)
+# Revisions checked by hand, [<versionName>-<versionCode>]=<commit>, for releases no tag holds.
+declare -A REV_PIN=()
 # Probe image (aapt/apksigner in build-tools 29.0.3), pinned by digest.
 WS_IMG="docker.io/walletscrutiny/android@sha256:eabd60543f19831feef6db22e9a1ada0ef469eef723119f1c96bd836198614c3"
-# Upstream's only workflow (ci.yml) uses Node "20"; package.json pins Yarn 3.6.4 (packageManager,
-# Corepack). Gradle runs on JDK 21, with JDK 17 as the toolchain React Native sets for Kotlin modules:
-# the official dex has no com.horcrux.svg.VirtualViewManager$2, the switch-map class javac 17 writes
-# for a nested enum and javac 21 does not. With JDK 21 all dex files match (tested on 0.7.17).
-NODE_PIN="docker.io/library/node:20.20.2-bookworm@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5"
+# package.json wants Node >=22.13.0 and pins Yarn (packageManager, Corepack). Gradle runs on JDK 21,
+# with JDK 17 as the toolchain React Native sets: that matched every dex of 0.7.17; untested on 0.7.18.
+NODE_PIN="docker.io/library/node:22.24.0-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63"
 JDK_URL="https://cdn.azul.com/zulu/bin/zulu17.68.203-ca-jdk17.0.20.1-linux_x64.tar.gz"
 JDK_SHA256="4ef843383724c7cee278b90aabe41c9ae172a3b2584ab0e086857bb536ef060f"
 JDK21_URL="https://cdn.azul.com/zulu/bin/zulu21.48.15-ca-jdk21.0.10-linux_x64.tar.gz"
@@ -108,12 +103,12 @@ APKTOOL_URL="https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apk
 APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
 BUNDLETOOL_URL="https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar"
 BUNDLETOOL_SHA256="a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
-# ws-buildlock 0.4.0 (Gradle rows, and npm rows from node_modules/.yarn-state.yml for Yarn 2+, #1045).
+# ws-buildlock 0.4.0: Gradle rows, npm rows from node_modules/.yarn-state.yml (#1045).
 BUILDLOCK_REV="0a995d9fa779ac6083b30a5269a689643d6b26b2"
 BUILDLOCK_SHA256="9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97"
 PLATFORM="linux/amd64"
-# The developer's paths, as the official native libraries record them (/Users/blakekaufman/BlitzWallet/
-# node_modules/..., /Users/blakekaufman/.gradle/caches/8.14.3/...). The SDK sits at macOS's default.
+# The developer's paths, as the official native libraries record them (checkout, ~/.gradle). The SDK
+# sits at macOS's default.
 DEV_HOME="/Users/blakekaufman"
 SRC_DIR="${DEV_HOME}/BlitzWallet"
 SDK="${DEV_HOME}/Library/Android/sdk"
@@ -143,7 +138,7 @@ Usage: ${SCRIPT_NAME} [--binary <apk|dir>] [--version <v>] [--arch <abi>] [--typ
   --version        release version; read from the APK when omitted. Without --binary the
                    GitHub asset of release Android-v<version> is downloaded (Android-v<v>-arm.apk
                    for arm64-v8a, Android-v<v>.apk for universal) and checked against GitHub's sha256
-  --arch           arm64-v8a (default) | armeabi-v7a | universal; checked against the APKs
+  --arch           arm64-v8a (default) | armeabi-v7a | x86_64 | universal; checked against the APKs
   --type           accepted for ABS compatibility; unused
   --help
 Exit codes: 0 reproducible, 1 not_reproducible/ftbfs/no verdict, 2 invalid parameters
@@ -164,7 +159,7 @@ done
 [[ -n "$BINARY" || -n "$VERSION" ]] || inv "--binary or --version is required."
 [[ -z "$BINARY" || -e "$BINARY" ]] || inv "--binary not found: ${BINARY}"
 [[ -z "$VERSION" || "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || inv "Unsupported version string: ${VERSION}"
-case "$ARCH" in ""|arm64-v8a|armeabi-v7a|universal) ;; *) inv "Unsupported --arch: ${ARCH} (build.gradle builds arm64-v8a and armeabi-v7a)" ;; esac
+case "$ARCH" in ""|arm64-v8a|armeabi-v7a|x86_64|universal) ;; *) inv "Unsupported --arch: ${ARCH}" ;; esac
 declare -a GIVEN=()
 if [[ -d "$BINARY" ]]; then
   BINARY="$(realpath "$BINARY")"
@@ -185,9 +180,8 @@ fetch() {  # fetch URL OUT [SHA256]: no verdict on failure or mismatch
   [[ -z "${3:-}" ]] || { got="$(ws_sha256 "$2")"; [[ "$got" == "$3" ]] || { rm -f "$2"; nov "sha256 mismatch for $1: expected $3, got $got"; }; }
 }
 bg_wait() { local rc=0; "$@" & BG_PID=$!; wait "$BG_PID" || rc=$?; BG_PID=""; return $rc; }
-# At exit, whatever the result (WS_KEEP=1 keeps all): this run's containers, src/ and gradle/ (~24 GB),
-# and once pairing worked, a.apks and every built APK not compared. Logs, cmp/, build-lock/, official/,
-# the AAB stay.
+# At exit (WS_KEEP=1 keeps all): removes this run's containers, src/, gradle/ and, once pairing worked,
+# a.apks and every built APK not compared.
 ws_cleanup_hook() {
   local x
   [[ -z "$BG_PID" ]] || { kill "$BG_PID"; wait "$BG_PID"; } 2>/dev/null || true
@@ -206,7 +200,7 @@ apk_rm() {  # every built APK not named in cmp/pairs.txt, and a.apks
 # logged LOG CMD...: output to the terminal and LOG; the command's exit code, or 90 if LOG was not written.
 logged() {
   local l="$1" rc=0; shift
-  bg_wait bash -c 'l="$1"; shift; "$@" < /dev/null 2>&1 | tee "$l"; s=("${PIPESTATUS[@]}"); [[ ${s[1]} == 0 ]] || exit 90; exit "${s[0]}"' \
+  bg_wait bash -c 'trap "" TTOU; l="$1"; shift; "$@" < /dev/null 2>&1 | tee "$l"; s=("${PIPESTATUS[@]}"); [[ ${s[1]} == 0 ]] || exit 90; exit "${s[0]}"' \
     _ "$l" "$@" || rc=$?
   return $rc
 }
@@ -215,8 +209,8 @@ ctr() {  # ctr STAGE LOG ARGS...: a named container (removed at exit) through lo
   ws_track_container "$n"
   logged "$l" "${CTR[@]}" run --rm --name "$n" --platform "$PLATFORM" "$@"
 }
-# failure_kind LOG: ws_gradle_failure_kind, plus Yarn/Gradle network errors as infrastructure and
-# TypeScript/Babel/Metro errors as source errors. The caller takes "source" from the Gradle step only.
+# failure_kind LOG: ws_gradle_failure_kind, plus Yarn/Gradle network errors (infrastructure) and
+# TypeScript/Babel/Metro errors (source).
 failure_kind() {
   local k; k="$(ws_gradle_failure_kind "$1")"
   if [[ "$k" == unknown ]]; then
@@ -298,7 +292,7 @@ if [[ "${#OFFICIAL[@]}" -gt 1 || -z "$base_abi" ]]; then
   [[ "$ABIS" != *,* ]] || inv "The split set holds more than one ABI split (${ABIS})."
   [[ "$ARCH" != universal ]] || inv "--arch universal is for the GitHub universal APK, not a Play split set."
   [[ -z "$ABIS" || -z "$ARCH" || "$ARCH" == "$ABIS" ]] || inv "--arch ${ARCH} but the split set is ${ABIS}."
-  [[ -z "$ABIS" || "$ABIS" == arm64-v8a || "$ABIS" == armeabi-v7a ]] || inv "ABI split ${ABIS}: build.gradle builds arm64-v8a and armeabi-v7a only."
+  [[ "$ABIS" =~ ^(arm64-v8a|armeabi-v7a|x86_64)?$ ]] || inv "ABI split ${ABIS}: build.gradle does not build it."
   [[ -n "$ABIS" ]] || ws_warn "No ABI split given: only ${base##*/} is compared; bundletool renders for ${ARCH:-arm64-v8a}."
   ARCH="${ABIS:-${ARCH:-arm64-v8a}}"
   SRC="Google Play split set (${#OFFICIAL[@]} APKs)"
@@ -310,7 +304,7 @@ else
     [[ -n "$gabi" && "$base_abi" == "$gabi" ]] || inv "versionCode $((VCODE * 1000 + d)) is not an ABI split of build.gradle (native code ${base_abi})."
   else
     gabi=universal
-    [[ "$base_abi" == *arm64-v8a* && "$base_abi" == *armeabi-v7a* ]] || inv "${base##*/} is versionCode ${VCODE} but holds native code for ${base_abi:-none}: not the universal APK."
+    [[ "$base_abi" == *arm64-v8a* && "$base_abi" == *armeabi-v7a* && "$base_abi" == *x86_64* ]] || inv "${base##*/} is versionCode ${VCODE} but holds native code for ${base_abi:-none}: not the universal APK."
   fi
   [[ -z "$ARCH" || "$ARCH" == "$gabi" ]] || inv "--arch ${ARCH} but the given APK is ${gabi}."
   ARCH="$gabi" SRC="GitHub release APK (${gabi})"
@@ -341,7 +335,7 @@ n=0; for f in "${OFFICIAL[@]}"; do
   [[ "$f" -ef "${W}/official/${f##*/}" ]] || cp "$f" "${W}/official/${f##*/}"; n=$((n + 1))
 done
 
-ws_section "TOOLS IMAGE (node 20.20.2 by digest; Zulu JDK 17 and 21, cmdline-tools, apktool, bundletool by sha256)"
+ws_section "TOOLS IMAGE (node 22.24.0 by digest; Zulu JDK 17 and 21, cmdline-tools, apktool, bundletool by sha256)"
 fetch "$APKTOOL_URL" "${W}/tools/apktool.jar" "$APKTOOL_SHA256"
 fetch "$BUNDLETOOL_URL" "${W}/tools/bundletool.jar" "$BUNDLETOOL_SHA256"
 cat > "${W}/tools/Containerfile" <<EOF
@@ -356,9 +350,8 @@ ENV JAVA_HOME=/opt/jdk17 ANDROID_HOME=${SDK} ANDROID_SDK_ROOT=${SDK}
 ENV PATH=/opt/jdk17/bin:${SDK}/cmdline-tools/latest/bin:\${PATH}
 RUN mkdir -p ${SDK}/cmdline-tools && curl -fsSL -o /tmp/ct.zip "${CT_URL}" && echo "${CT_SHA256}  /tmp/ct.zip" | sha256sum -c - \\
  && unzip -q /tmp/ct.zip -d ${SDK}/cmdline-tools && mv ${SDK}/cmdline-tools/cmdline-tools ${SDK}/cmdline-tools/latest && rm /tmp/ct.zip
-# sdkmanager checks each package against Google's index. The SDK stays writable: Gradle installs the
-# NDK, CMake and platforms the revision names (build log).
-RUN yes | sdkmanager --licenses >/dev/null && sdkmanager "platform-tools" "build-tools;36.0.0" >/dev/null && chmod -R a+rwX ${SDK}
+# The SDK stays writable: Gradle installs the NDK, CMake and platforms the revision names (build log).
+RUN yes | sdkmanager --licenses >/dev/null && sdkmanager "platform-tools" "build-tools;37.0.0" >/dev/null && chmod -R a+rwX ${SDK}
 # Yarn from package.json's packageManager through Corepack, never prompting (B4).
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_ENABLE_AUTO_PIN=0
 RUN rm -f /usr/local/bin/yarn /usr/local/bin/yarnpkg && corepack enable
@@ -371,10 +364,10 @@ bg_wait "${CTR[@]}" build "${targs[@]}" "${W}/tools" || nov "Tools image build f
 
 ws_section "PUBLIC BUILD VALUES (read from the official APK)"
 # The secrets plugin puts MAPS_API_KEY (android/secrets.properties, not in git) into the manifest and
-# BuildConfig; it is public in the APK. google-services.json is in git and only checked here.
+# BuildConfig; it is public in the APK.
 # shellcheck disable=SC2046
 ws_ctr run --rm --platform "$PLATFORM" $(ws_user_flags) -v "${W}/official:/a:ro" --entrypoint sh "$TOOLS_IMG" -c \
-  'a="$ANDROID_HOME/build-tools/36.0.0/aapt2"; "$a" dump resources "/a/$1" && echo "#MANIFEST" && "$a" dump xmltree --file AndroidManifest.xml "/a/$1"' \
+  'a="$ANDROID_HOME/build-tools/37.0.0/aapt2"; "$a" dump resources "/a/$1" && echo "#MANIFEST" && "$a" dump xmltree --file AndroidManifest.xml "/a/$1"' \
   sh "${base##*/}" > "${W}/official-res.txt" 2>/dev/null || nov "aapt2 could not read the resources of ${base##*/}."
 res_str() {  # res_str NAME: the default value of string/NAME
   awk -v k="string/$1" '$1 == "resource" && $3 == k {f = 1; next} f && /^ +\(\) "/ {sub(/^ +\(\) "/, ""); sub(/"$/, ""); print; exit} f && $1 == "resource" {exit}' "${W}/official-res.txt"
@@ -436,14 +429,18 @@ COMMIT="$(cat "${W}/commit.txt" 2>/dev/null || true)" REV_HOW="$(cat "${W}/how.t
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || nov "Could not read the commit of the revision."
 TAG="Android-v${VERSION}"
 ws_ok "Commit ${COMMIT} (${REV_HOW}). ${TREE_NOTE}"
-# C11: the committed gradle-wrapper.jar is a build tool; Gradle publishes its sha256 per version.
+# C11: the committed gradle-wrapper.jar is a build tool: it must be one Gradle publishes, by sha256. It
+# may be older than the Gradle it starts (0.7.18: the 9.3.x jar, Gradle 9.4.1).
 gv="$(cat "${W}/gradle-version.txt")"; [[ "$gv" =~ ^[0-9.]+$ ]] || nov "Could not read the Gradle version from gradle-wrapper.properties."
-fetch "https://services.gradle.org/distributions/gradle-${gv}-wrapper.jar.sha256" "${W}/wrapper.sha256"
-[[ "$(tr -d ' \n' < "${W}/wrapper.sha256")" == "$(cat "${W}/wrapper-sha.txt")" ]] \
-  || nov "gradle-wrapper.jar ($(cat "${W}/wrapper-sha.txt")) is not Gradle ${gv}'s published wrapper: not running it."
-ws_ok "gradle-wrapper.jar matches Gradle ${gv}'s published sha256."
+WRAP=""
+for x in "$gv" 9.3.1; do
+  fetch "https://services.gradle.org/distributions/gradle-${x}-wrapper.jar.sha256" "${W}/wrapper.sha256"
+  [[ "$(tr -d ' \n' < "${W}/wrapper.sha256")" != "$(cat "${W}/wrapper-sha.txt")" ]] || { WRAP="$x"; break; }
+done
+[[ -n "$WRAP" ]] || nov "gradle-wrapper.jar ($(cat "${W}/wrapper-sha.txt")) is not the wrapper Gradle publishes for ${gv} or 9.3.1: not running it."
+WRAP="gradle-wrapper.jar from git has the sha256 Gradle publishes for ${WRAP}; it starts Gradle ${gv}"; ws_ok "${WRAP}."
 ENV_KEYS="$(paste -sd' ' "${W}/env-keys.txt")"
-ws_warn ".env is not public: the JS bundle is built without ${ENV_KEYS:-its keys}; assets/index.android.bundle is expected to differ."
+ws_warn ".env is not public: the JS bundle is built without ${ENV_KEYS:-its keys}."
 # google-services.json is in git: each value the APK carries must be in it.
 GS_MISS=""
 for k in $GS_KEYS; do
@@ -460,6 +457,8 @@ rc=0
 # The developer's layout: checkout at SRC_DIR, HOME=DEV_HOME. Gradle's home set by name: Java takes
 # the home from the passwd entry, not $HOME, and paths under it end up in the native libraries.
 # The release signing config reads my-release-key.keystore and two variables: a throwaway key.
+# With R8 on, Crashlytics' Gradle plugin would send this build's mapping file to the developer's
+# Firebase project: that task is left out. It changes nothing in the APK.
 # shellcheck disable=SC2046
 ctr build "${W}/build.log" $(ws_user_flags) -e HOME="$DEV_HOME" -e GRADLE_USER_HOME="${DEV_HOME}/.gradle" \
   -e MY_STORE_PASSWORD=wsthrowaway -e MY_KEY_PASSWORD=wsthrowaway \
@@ -470,7 +469,7 @@ ctr build "${W}/build.log" $(ws_user_flags) -e HOME="$DEV_HOME" -e GRADLE_USER_H
   git diff --quiet -- package.json yarn.lock || { echo "package.json or yarn.lock changed during install"; exit 31; }
   keytool -genkeypair -keystore android/app/my-release-key.keystore -alias my-key-alias -storepass wsthrowaway -keypass wsthrowaway \
     -keyalg RSA -keysize 2048 -validity 3650 -dname CN=wsthrowaway >/dev/null 2>&1 || exit 32
-  cd android && JAVA_HOME=/opt/jdk21 PATH="/opt/jdk21/bin:$PATH" ./gradlew "$1" --no-daemon --stacktrace -Porg.gradle.java.installations.paths=/opt/jdk17 || exit 33
+  cd android && JAVA_HOME=/opt/jdk21 PATH="/opt/jdk21/bin:$PATH" ./gradlew "$1" --no-daemon --stacktrace -Porg.gradle.java.installations.paths=/opt/jdk17 -x uploadCrashlyticsMappingFileRelease || exit 33
   if [ "$1" = bundleRelease ]; then cp app/build/outputs/bundle/release/app-release.aab /out/
   else cp app/build/outputs/apk/release/*.apk /out/; fi
   cd .. && find . -path "*/.cxx/*" -name build.ninja -exec grep -ohE "^build [^ :]+\.so: [A-Z_]*SHARED_LIBRARY_LINKER" {} + \
@@ -535,14 +534,13 @@ if [[ "$MODE" == github ]]; then
 else
   [[ -s "${W}/built/app-release.aab" ]] || nov "The build exited 0 but left no app-release.aab."
   ws_section "RENDER (bundletool: every split the given set holds)"
-  # Device spec from the set: its ABI; every language split; each density split in a run of its
-  # own (xxhdpi when none); sdkVersion = the base's minSdkVersion, which bundletool writes as the
-  # lower bound of the variant Play delivered.
+  # Device spec from the set: its ABI; every language split; each density split in its own run (xxhdpi
+  # when none); sdkVersion = the base's minSdkVersion, the lower bound of the variant Play delivered.
   langs="" dpis=""
   for f in "${OFFICIAL[@]:1}"; do
     c="${SPLIT_OF[$f]}"
     case "$c" in
-      arm64_v8a|armeabi_v7a) ;;
+      arm64_v8a|armeabi_v7a|x86_64) ;;
       ldpi|mdpi|tvdpi|hdpi|xhdpi|xxhdpi|xxxhdpi) dpis+=" $c" ;;
       [a-z][a-z]|[a-z][a-z][a-z]|[a-z][a-z]_[A-Z][A-Z]) langs+="${langs:+,}\"${c/_/-}\"" ;;
       *) ws_warn "${f##*/}: split '${c}' of an unknown kind; a difference unless bundletool makes it." ;;
@@ -556,7 +554,7 @@ else
     ctr render-"$d" "${W}/built/render-${d}.log" -v "${W}/built:/b" -w /b --entrypoint bash "$TOOLS_IMG" -c '
       set -e; rm -rf "r-$1"; mkdir "r-$1"
       java -jar /opt/bundletool.jar build-apks --bundle=app-release.aab --output="r-$1/a.apks" --device-spec="spec-$1.json" \
-        --aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2" --overwrite
+        --aapt2="$ANDROID_HOME/build-tools/37.0.0/aapt2" --overwrite
       cd "r-$1" && unzip -q a.apks "splits/*.apk" && ls splits' sh "$d" || nov "bundletool could not render the AAB (see ${W}/built/render-${d}.log)."
   done
   # Pair by each APK's split attribute, never by file name.
@@ -600,12 +598,14 @@ def so_meta_only(x, y):  # headers and every ELF section equal except the compil
         sx, sy = elf_secs(x), elf_secs(y)
         return x[:4] == b'\x7fELF' and elf_head(x) == elf_head(y) and sx.keys() == sy.keys() and all(sx[k] == sy[k] for k in sx if k not in (b'.comment', b'.note.gnu.build-id'))
     except (struct.error, ValueError, IndexError): return False
-def dex_id(d):
-    n, o = struct.unpack_from('<II', d, 0x38); s = set()
-    for p in struct.unpack_from(f'<{n}I', d, o):
-        while d[p] & 0x80: p += 1
-        s.add(d[p + 1:d.index(b'\0', p + 1)])
-    return struct.unpack_from('<12I', d, 0x38)[::2], s
+def dex_id(d):  # None: not readable as a dex
+    try:
+        n, o = struct.unpack_from('<II', d, 0x38); s = set()
+        for p in struct.unpack_from(f'<{n}I', d, o):
+            while d[p] & 0x80: p += 1
+            s.add(d[p + 1:d.index(b'\0', p + 1)])
+        return struct.unpack_from('<12I', d, 0x38)[::2], s
+    except (struct.error, ValueError, IndexError): return None
 DEX = re.compile(r'classes\d*\.dex')
 def entries(z): return {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}
 def decode(apk, d):
@@ -647,7 +647,7 @@ for line in open('cmp/pairs.txt'):
     if pi:
         bi, m = {j: dex_id(b[j]) for j in filter(DEX.fullmatch, b)}, []
         for k in sorted(filter(DEX.fullmatch, a), key=lambda k: int(k[7:-4] or 1)):
-            i = dex_id(a[k]); h = [j for j in bi if bi[j] == i]
+            i = dex_id(a[k]); h = [j for j in bi if i and bi[j] == i]
             m.append(f'{k} = {h[0]}' if len(h) == 1 else f'{k}: no clear pair')
         pip.write(f'{lab}: in {", ".join(pi)}; {"; ".join(m)}.\n')
     for k in sorted(set(a) | set(b)):
@@ -682,11 +682,12 @@ for o in "${W}"/cmp/dec/*_o; do
   [[ -d "$o/res" && -d "${o%_o}_b/res" ]] && diff -r "$o/res" "${o%_o}_b/res" | grep -E '^[<>]' | sed -E "s/^< +/official /; s/^> +/built /; s|^|${o##*/}: |; s#(name=\"react_native_dev_server_ip\"[^>]*>)[^<]*#\1(the build machine's address, not shown)#" >> "${W}/cmp/res-diff.txt" || true
 done
 ws_diff_preview "${W}/cmp/res-diff.txt"
-# C11: native libraries in the official APK(s) that no CMake target of this build linked.
+# C11: native libraries in the official APK(s) that no CMake target of this build links.
 PREBUILT="$(grep -vxF -f "${W}/built/from-source.txt" "${W}/cmp/so.txt" 2>/dev/null | paste -sd' ' - || true)"
-[[ -s "${W}/cmp/so.txt" ]] && ws_info "C11: prebuilt native libraries, not rebuilt from source: ${PREBUILT:-none}"
-BUNDLE_NOTE=""
-grep -q ': assets/index.android.bundle ' "${W}/cmp/counted.txt" && BUNDLE_NOTE=" assets/index.android.bundle is counted: upstream's .env is not public, so the bundle was built without ${ENV_KEYS:-it}; publishing the non-secret values would let it match."
+[[ -s "${W}/cmp/so.txt" ]] && ws_info "C11: native libraries no CMake target of this build links: ${PREBUILT:-none}"
+BUNDLE_NOTE="" CR_NOTE=""
+grep -q ': assets/index.android.bundle ' "${W}/cmp/counted.txt" && BUNDLE_NOTE=" assets/index.android.bundle is counted: upstream's .env is not public, so it was built without ${ENV_KEYS:-it}; whether that is the only cause is not shown."
+grep -q 'crashlytics.mapping_file_id' "${W}/cmp/res-diff.txt" 2>/dev/null && CR_NOTE=" Crashlytics' Gradle plugin writes a random mapping_file_id into each minified build; it counts."
 
 n_so="$(grep -cE '\.so differs$' "${W}/cmp/counted.txt" || true)" n_meta="$(grep -c . "${W}/cmp/so-meta.txt" || true)" SO_NOTE=""
 [[ "$n_meta" -eq 0 ]] || SO_NOTE=" ${n_meta} of the ${n_so} differing native libraries differ only in .comment (the compiler's name and version) and .note.gnu.build-id: every other ELF section is identical (checked section by section; list in cmp/so-meta.txt). They still count."
@@ -701,9 +702,9 @@ results "$verdict"
 if [[ "$MODE" == play ]]; then how="package.json's playstoreBuild (yarn install --immutable, ./gradlew bundleRelease); every given split rendered with bundletool 1.18.3 and paired by its split attribute"
 else how="package.json's apkBuild (yarn install --immutable, ./gradlew assembleRelease), app-${ARCH}-release.apk"; fi
 ws_write_yaml "$verdict" "Blitz Wallet ${VERSION} (${VCODE}) ${SRC} vs ${REV_HOW}, commit ${COMMIT}.${TREE_NOTE:+ ${TREE_NOTE}}${GH_NOTE:+ ${GH_NOTE}}
-Build: ${how}; no release CI upstream, so the developer's paths as the official libraries record them (${SRC_DIR}, Gradle home ${DEV_HOME}/.gradle), Node 20.20.2 (ci.yml), Yarn from packageManager, Gradle on Zulu JDK 21.0.10 with JDK 17.0.20.1 as its toolchain.
+Build: ${how}, without Crashlytics' mapping-file upload; no release CI upstream, so the developer's paths as the official libraries record them (${SRC_DIR}, Gradle home ${DEV_HOME}/.gradle), Node 22.24.0 (package.json: >=22.13.0), Yarn from packageManager, Gradle on Zulu JDK 21.0.10 with JDK 17.0.20.1 as its toolchain.
 Inputs not in git: .env (react-native-dotenv; the app reads ${ENV_KEYS:-none}) left empty, as its values are not public.${BUNDLE_NOTE} MAPS_API_KEY (secrets.properties) read from the official manifest, where it is public. ${GS_NOTE}. Release signing: a throwaway key (signature only).
-Not rebuilt from source (C11): prebuilt native libraries ${PREBUILT:-none}.
-Compared: every ZIP entry by SHA-256 of its content. Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(cut -d' ' -f2- "${W}/cmp/counted.txt" | head -n5 | paste -sd';' -)")$([[ -s "${W}/cmp/res-diff.txt" ]] && echo ". Decoded resources: $(head -n4 "${W}/cmp/res-diff.txt" | sed 's/^[^:]*: //' | paste -sd' ' -)"). Accepted (WS #574): ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match).${SO_NOTE}${PAIRIP_NOTE}" "${HASHES[@]}"
+Native libraries in the official APK(s) that no CMake target of this build links (C11): ${PREBUILT:-none}. ${WRAP}.
+Compared: the uncompressed content of every ZIP entry, byte for byte (not ZIP order, compression, timestamps or the APK signing block). Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -gt 0 ]] && echo ": $(cut -d' ' -f2- "${W}/cmp/counted.txt" | head -n5 | paste -sd';' -)")$([[ -s "${W}/cmp/res-diff.txt" ]] && echo ". Decoded resources: $(head -n4 "${W}/cmp/res-diff.txt" | sed 's/^[^:]*: //' | paste -sd' ' -)").${CR_NOTE} Accepted (WS #574): ${n_acc// /} (root META-INF signing files, official only; Google Play SourceStamp and manifest labels; resources.arsc when the apktool-decoded res/ trees match).${SO_NOTE}${PAIRIP_NOTE}" "${HASHES[@]}"
 [[ "$verdict" == reproducible ]] && exit 0
 exit 1
