@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# swissbitcoinpay-v0.3.0_build.sh - Swiss Bitcoin Pay (sattle.me) Android reproducible build verification
-# Version:          v0.3.0
-# Last modified by: Claude Opus 5.5 for Danny Garcia
-# Last modified on: 2026-12-08
+# swissbitcoinpay-v0.3.1_build.sh - Swiss Bitcoin Pay (sattle.me) Android reproducible build verification
+# Version:          v0.3.1
+# Last modified by: Claude Opus 5.6 for Danny Garcia
+# Last modified on: 2026-12-23
 # Organization:     WalletScrutiny.com
 # App ID:           ch.swissbitcoinpay.checkout
 # Project:          https://github.com/SwissBitcoinPay/app
@@ -18,8 +18,8 @@
 # Changelog: script-notes/android/ch.swissbitcoinpay.checkout/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
 
-SCRIPT_NAME="swissbitcoinpay-v0.3.0_build.sh"
-SCRIPT_VERSION="v0.3.0"
+SCRIPT_NAME="swissbitcoinpay-v0.3.1_build.sh"
+SCRIPT_VERSION="v0.3.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -89,8 +89,12 @@ REPO_URL="https://github.com/SwissBitcoinPay/app.git"
 API_URL="https://api.github.com/repos/SwissBitcoinPay/app/releases/tags"
 # Probe and clone image (aapt/apksigner in build-tools 29.0.3, git, unzip), pinned by digest.
 WS_IMG="docker.io/walletscrutiny/android@sha256:eabd60543f19831feef6db22e9a1ada0ef469eef723119f1c96bd836198614c3"
-# Node 24.23.0 = .nvmrc and eas.json build.base.node (index digest; amd64 is used).
-NODE_PIN="docker.io/library/node:24.23.0-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc"
+# Node by the tag's .nvmrc (index digests; amd64 is used). A new Node upstream needs a line here.
+declare -A NODE_PINS=(
+  [24.23.0]="docker.io/library/node:24.23.0-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc"
+  [24.24.0]="docker.io/library/node:24.24.0-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f"
+)
+NODE_NEWEST=24.24.0
 JDK_URL="https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.19%2B10/OpenJDK17U-jdk_x64_linux_hotspot_17.0.19_10.tar.gz"
 JDK_SHA256="d8afc263758141a66e0e3aafc321e783f7016696f4eaea067d340a269037d331"
 CT_URL="https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
@@ -317,11 +321,20 @@ done
 printf 'EXPO_PUBLIC_BREEZ_API_KEY=%s\nPASSKEY_RP_ID=%s\nEXPO_PUBLIC_OPEN_FOOD_FACTS_EMAIL=%s\n' "$BKEY" "$RPID" "$OFF_EMAIL" > "${W}/src/.env.local"
 ws_ok "Commit ${COMMIT}; .env.local written"
 
-ws_section "TOOLS IMAGE (node 24.23.0 by digest; JDK 17, cmdline-tools, apktool, bundletool by sha256)"
+# EAS builds the Play bundle with the tag's Node, so that one must be pinned. For the GitHub APK this
+# image only runs fdroid-recipe.js and the comparison; F-Droid's image brings the Node that builds.
+NODE_V="$(tr -d 'v[:space:]' < "${W}/src/.nvmrc" 2>/dev/null || true)"
+if [[ -z "${NODE_PINS[${NODE_V:-none}]:-}" ]]; then
+  [[ "$MODE" == github ]] || nov "${TAG} asks for Node ${NODE_V:-(no .nvmrc)}, this script has ${!NODE_PINS[*]}: update the script."
+  ws_info "${TAG} asks for Node ${NODE_V:-(no .nvmrc)}; the tools image uses ${NODE_NEWEST}, F-Droid's image builds the APK."
+  NODE_V="$NODE_NEWEST"
+fi
+
+ws_section "TOOLS IMAGE (node ${NODE_V} by digest; JDK 17, cmdline-tools, apktool, bundletool by sha256)"
 fetch "$APKTOOL_URL" "${W}/tools/apktool.jar" "$APKTOOL_SHA256"
 fetch "$BUNDLETOOL_URL" "${W}/tools/bundletool.jar" "$BUNDLETOOL_SHA256"
 cat > "${W}/tools/Containerfile" <<EOF
-FROM ${NODE_PIN}
+FROM ${NODE_PINS[$NODE_V]}
 ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8
 RUN apt-get update && apt-get install -y --no-install-recommends git unzip zip curl ca-certificates binutils python3 && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/jdk.tgz "${JDK_URL}" && echo "${JDK_SHA256}  /tmp/jdk.tgz" | sha256sum -c - \\
@@ -346,19 +359,23 @@ ws_section "BUILD (${MODE}: $([[ "$MODE" == play ]] && echo "EAS production prof
 ENVV=(-e "EXPO_PUBLIC_BREEZ_API_KEY=${BKEY}" -e "PASSKEY_RP_ID=${RPID}" -e "EXPO_PUBLIC_OPEN_FOOD_FACTS_EMAIL=${OFF_EMAIL}")
 rc=0
 if [[ "$MODE" == play ]]; then
-  # The tools image is Node 24.23.0: the tag must ask for it (3.0.0 and 3.0.1 ask for 22.23.5).
-  [[ "$(cat "${W}/src/.nvmrc" 2>/dev/null)" == 24.23.0 ]] || nov "${TAG} asks for Node $(cat "${W}/src/.nvmrc" 2>/dev/null), this script builds with 24.23.0: update the script."
-  # EAS Build, profile production (eas.json): APP_VARIANT=production, its GRADLE_OPTS, the EAS
+  # EAS Build, profile production (eas.json): APP_VARIANT=production, its GRADLE_OPTS and Node (read
+  # from the tag's eas.json, through "extends"; another Node there ends without a verdict), the EAS
   # environment's values, EAS_BUILD and the commit EAS sets; npm ci, expo prebuild, :app:bundleRelease
   # in EAS's working directory, Gradle's home where EAS has it (the native libraries embed its path;
   # Java would take the home from the passwd entry, not $HOME).
   # shellcheck disable=SC2046
   ctr build "${W}/build.log" $(ws_user_flags) -e HOME=/home/expo -e GRADLE_USER_HOME=/home/expo/.gradle "${ENVV[@]}" -e APP_VARIANT=production \
     -e EAS_BUILD=true -e EAS_BUILD_PLATFORM=android -e EAS_BUILD_PROFILE=production -e "EAS_BUILD_GIT_COMMIT_HASH=${COMMIT}" \
-    -e 'GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" -Dorg.gradle.parallel=true -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2' \
     -v "${W}/src:${EAS_DIR}" -v "${W}/gradle:/home/expo/.gradle" -v "${W}/built:/out" -w "$EAS_DIR" --entrypoint bash "$TOOLS_IMG" -c '
     set -eu
     echo "node $(node --version), npm $(npm --version), $(java -version 2>&1 | head -n1)"
+    eas() { node -p "const b=require(\"./eas.json\").build,g=n=>{const p=b[n];return $1??(p.extends?g(p.extends):\"\")};g(\"production\")"; }
+    en="$(eas p.node)" || exit 34
+    [ "v$en" = "$(node --version)" ] || { echo "eas.json asks for Node $en"; exit 35; }
+    GRADLE_OPTS="$(eas "p.android?.env?.GRADLE_OPTS??p.env?.GRADLE_OPTS")" || exit 34
+    if [ -n "$GRADLE_OPTS" ]; then export GRADLE_OPTS; else unset GRADLE_OPTS; fi
+    echo "GRADLE_OPTS from eas.json: ${GRADLE_OPTS:-(none)}"
     npm ci --no-audit --no-fund || exit 31
     npx expo prebuild --no-install --platform android || exit 32
     cd android && ./gradlew --no-daemon :app:bundleRelease || exit 33
@@ -383,6 +400,8 @@ fi
 ftbfs_note=""
 if [[ "$rc" -ne 0 ]]; then
   [[ "$rc" -ne 90 && "$rc" -lt 128 ]] || nov "Build exited ${rc} (log not written, killed or stopped); no verdict."
+  # 34, 35 (Play): the tag's eas.json is not plain JSON (EAS also reads JSON5), or names another Node.
+  [[ "$MODE" != play || ( "$rc" -ne 34 && "$rc" -ne 35 ) ]] || nov "eas.json at ${TAG} is not plain JSON or asks for another Node than ${NODE_V} (exit ${rc}; see ${W}/build.log): update the script."
   kind="$(failure_kind "${W}/build.log")"
   [[ "$kind" == source ]] || nov "Build failed (exit ${rc}, ${kind}); not a source error, no verdict. Log: ${W}/build.log"
   ws_error "The build reports a source error at ${TAG}."
@@ -551,7 +570,7 @@ if [[ "$COUNTED" -eq 0 ]]; then verdict=reproducible; ws_ok "VERDICT: REPRODUCIB
 else verdict=not_reproducible; ws_warn "VERDICT: NOT REPRODUCIBLE (${COUNTED} differing entries)"; fi
 n_acc="$(wc -l < "${W}/cmp/accepted.txt" || true)"
 results "$verdict"
-if [[ "$MODE" == play ]]; then how="EAS production profile rebuilt (npm ci, expo prebuild, :app:bundleRelease in ${EAS_DIR}); every given split rendered with bundletool 1.18.3 and paired by its split attribute"
+if [[ "$MODE" == play ]]; then how="EAS production profile rebuilt (Node ${NODE_V}, npm ci, expo prebuild, :app:bundleRelease in ${EAS_DIR}); every given split rendered with bundletool 1.18.3 and paired by its split attribute"
 else how="upstream's scripts/fdroid-build-apk.sh (F-Droid's buildserver image, fdroidserver at upstream's pin) on upstream's recipe, versionCode ${VCODE}"; fi
 ws_write_yaml "$verdict" "Swiss Bitcoin Pay ${VERSION} (${VCODE}) ${SRC} vs tag ${TAG}, commit ${COMMIT}.
 Build: ${how}. .env.local holds upstream's three public values (.env.example) as its F-Droid recipe publishes them, checked against the official APK.
