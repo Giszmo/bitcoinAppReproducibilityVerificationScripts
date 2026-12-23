@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# keycardshell-v0.2.3_build.sh - reproducible-build check of Keycard Shell firmware
-# Version: v0.2.3
+# keycardshell-v0.3.0_build.sh - reproducible-build check of Keycard Shell firmware
+# Version: v0.3.0
 # Organization: WalletScrutiny.com
-# Last modified by: Claude Code for Danny
-# Last modified on: 2026-11-14
+# Last modified by: Claude Opus 5.6 for Danny
+# Last modified on: 2026-12-23
 # Project: https://github.com/keycard-tech/keycard-shell
 # App ID: keycard-shell
 #
@@ -15,135 +15,110 @@
 # Build system: CMake + Ninja + ARM GNU Toolchain 15.2.rel1.
 #
 # Steps: take or download both official binaries, build the release tag inside a
-# container, compare, write COMPARISON_RESULTS.yaml beside this script (an existing one is
-# renamed aside, never deleted). Only a failed cmake build writes ftbfs; download, tool,
-# input and stop errors exit with no YAML.
+# container, compare, write COMPARISON_RESULTS.yaml beside this script (one left by an
+# earlier run is removed first). Only a compiler or linker error in the cmake build, or a
+# published variant the tag does not build, writes ftbfs. A download, tool, host or library
+# failure, or a downloaded file that fails upstream's published checksum, gives no verdict.
+# Shared steps come from ws-rb-core (#1023), pinned by commit and sha256.
 # Firmware (both variants): firmware-hash.py skips bytes 588-651 (64-byte ECDSA signature), so
 # binaries signed with different keys hash identically; dd cross-check.
 # Bootloader (unsigned): bytes 588-651 hold the firmware verification key. Our
 # ELF is personalised with the official file's key bytes and must then equal
 # the official bootloader byte for byte. Every published binary must match for "reproducible".
 #
-# Upstream Python tools are inlined for transparency (same in v1.3.0 and v1.4.0, except
-# two pathlib patches for Python 3.10, marked PATCH below):
+# Upstream Python tools are inlined for transparency (v1.3.0's, except two pathlib patches
+# for Python 3.10, marked PATCH below; v1.4.0 is the same, and v1.5.3 and v1.5.4 differ only
+# in keycardsign.py and in unused parts of common.py, none of which this build runs):
 #   tools/download-toolchain.sh  -> toolchain download below
 #   tools/common.py, firmware-hash.py, firmware-sign.py, keycardsign.py,
 #   bootloader-perso.py          -> ${WORK_DIR}/tools/ (COPY into container)
 #
 # Usage:
-#   keycardshell-v0.2.3_build.sh --version 1.5.2
-#   keycardshell-v0.2.3_build.sh --binary /path/to/shellos-YYYYMMDD-X.Y.Z.bin
-#   keycardshell-v0.2.3_build.sh --binary /path/to/shellos-bootloader-YYYYMMDD-X.Y.Z.bin
-#   keycardshell-v0.2.3_build.sh --binary /path/to/shellos-experimental-YYYYMMDD-X.Y.Z-btc-only.bin
+#   keycardshell-v0.3.0_build.sh --version 1.5.2
+#   keycardshell-v0.3.0_build.sh --binary /path/to/shellos-YYYYMMDD-X.Y.Z.bin
+#   keycardshell-v0.3.0_build.sh --binary /path/to/shellos-bootloader-YYYYMMDD-X.Y.Z.bin
+#   keycardshell-v0.3.0_build.sh --binary /path/to/shellos-experimental-YYYYMMDD-X.Y.Z-btc-only.bin
 #   (--binary may also be a directory; the binaries not supplied are downloaded)
 #
-# Host requirements: Bash, curl, tar and Podman or Docker. Run as a normal user.
+# Host requirements: Bash, curl, sha256sum, tar with xz, and Podman or Docker. Run as a normal user.
 # Each run uses its own workspace in the caller's directory and hands ownership back.
+# Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict (then no YAML); 2 invalid
+# input, root or library unavailable (no YAML); 130 stopped (no YAML).
 #
 # Disclaimer: provided as-is, without warranty. A reproducible result is not a
 # security audit; it only shows the official binary matches the public source.
 
 set -eEo pipefail
 
-SCRIPT_VERSION="v0.2.3"
-SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
-SCRIPT_DIR="${SCRIPT_PATH%/*}"
-SCRIPT_HASH="$(sha256sum "${SCRIPT_PATH}" | cut -d' ' -f1)"
-echo "$(basename "${SCRIPT_PATH}") ${SCRIPT_VERSION} sha256:${SCRIPT_HASH}"
-RESULTS_FILE="${SCRIPT_DIR}/COMPARISON_RESULTS.yaml"
+SCRIPT_VERSION="v0.3.0"
+SCRIPT_PATH="$(readlink -f "$0")"
+SCRIPT_SHA256="$(sha256sum "${SCRIPT_PATH}" 2>/dev/null | cut -d' ' -f1)" || true
+SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
+echo "$(basename "${SCRIPT_PATH}") ${SCRIPT_VERSION} sha256:${SCRIPT_SHA256}"
+
+# ---- WalletScrutiny library (GitLab #1023), pinned by sha256 ------------------
+# Goes in each build script right after its self-hash line, before anything else.
+# Source: WS_LIB_FILE (offline, must match), else the cache, else GitLab by
+# commit. Nothing else. A wrong hash is rejected whichever source sent it.
+# No matching copy, or a different version inside: no verdict, no YAML, exit 2.
+# First, before anything can fail: no earlier verdict may survive this run. A run
+# that holds this folder's lock is still writing its own; that one stays, and the
+# library refuses this run when it takes the lock.
+WS_LIB_DIR0="$(dirname "$(readlink -f "$0")")"
+if command -v flock >/dev/null 2>&1; then
+  flock -n "$WS_LIB_DIR0/.comparison_results.lock" true 2>/dev/null && rm -f -- "$WS_LIB_DIR0/COMPARISON_RESULTS.yaml"
+else
+  WS_LIB_P="$(cat "$WS_LIB_DIR0/.comparison_results.lock.d/pid" 2>/dev/null || true)"
+  case "$WS_LIB_P" in ''|*[!0-9]*) WS_LIB_P="";; esac
+  { [ -n "$WS_LIB_P" ] && kill -0 "$WS_LIB_P" 2>/dev/null; } || rm -f -- "$WS_LIB_DIR0/COMPARISON_RESULTS.yaml"
+fi
+WS_LIB=ws-rb-core WS_LIB_VERSION=1.1.0
+WS_LIB_REV=3bafe3b5961f11bcf1fa4fbbe3f4f206d53a61d0 WS_LIB_SHA256=4f0920dc8edb1e07aefbb4748d72fd3cc011eb769aaa40de8b5a6a9026312c7e
+ws_lib_load() {
+  local c f u t=""
+  ws_lib_ok() { [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$WS_LIB_SHA256" ]; }
+  if [ -n "${WS_LIB_FILE:-}" ]; then
+    f="$WS_LIB_FILE"
+    ws_lib_ok "$f" || { echo "[FAIL] WS_LIB_FILE $f is not sha256 $WS_LIB_SHA256: no verdict" >&2; exit 2; }
+  else
+    # Cache in XDG_CACHE_HOME or HOME; with neither, or no way to create it, a
+    # temporary folder for this run only. Every copy is hash-checked either way.
+    c="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
+    if [ -n "$c" ] && mkdir -p "$c/ws-rb-lib" 2>/dev/null; then c="$c/ws-rb-lib"
+    else t="$(mktemp -d 2>/dev/null)" || { echo "[FAIL] no folder to fetch $WS_LIB into: no verdict" >&2; exit 2; }; c="$t"; fi
+    f="$c/$WS_LIB_SHA256.sh"
+    if ! ws_lib_ok "$f"; then
+      u="https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/$WS_LIB_REV/scripts/rb/lib/$WS_LIB-$WS_LIB_VERSION.sh"
+      curl -fsSL --max-time 60 -o "$f.$$" "$u" 2>/dev/null && ws_lib_ok "$f.$$" && mv -f "$f.$$" "$f"
+      rm -f "$f.$$"
+    fi
+  fi
+  ws_lib_ok "$f" || { [ -z "$t" ] || rm -rf -- "$t"; echo "[FAIL] $WS_LIB $WS_LIB_VERSION ($WS_LIB_SHA256) unavailable or altered: no verdict" >&2; exit 2; }
+  # 1.1.0 and later mount this file into the build container (WS_LIB_PATH)
+  # and remove a temporary folder on exit; for 1.0.0 it goes now.
+  WS_LIB_PATH="$f" WS_LIB_TMP="$t"
+  . "$f"
+  [ -z "$t" ] || [ -n "${WS_LIB_MOUNT:-}" ] || rm -rf -- "$t"
+  [ "${WS_LIB_LOADED_VERSION:-}" = "$WS_LIB_VERSION" ] || { echo "[FAIL] $f holds ${WS_LIB_LOADED_VERSION:-no version}, not $WS_LIB_VERSION: no verdict" >&2; exit 2; }
+  echo "Library: $WS_LIB $WS_LIB_VERSION sha256: $WS_LIB_SHA256"
+}
+ws_lib_load
+
+ws_install_traps
+# Before the library hands files back: make everything of ours deletable for ABS.
+ws_cleanup_hook() { [[ -z "${WS_WORKDIR}" ]] || chmod -R u+rwX "${WS_WORKDIR}" 2>/dev/null; }
+ws_refuse_root
 
 # Pinned build inputs (2026-10-14)
 APT_SNAPSHOT="20261014T000000Z"
 UV_VERSION="0.13.1"
-PY_EXCLUDE_NEWER="2026-10-14T00:00:00Z"
+PY_EXCLUDE_NEWER="2026-10-14T00:00:00Z"   # earliest cutoff; a newer release tag moves it to its commit date
 TOOLCHAIN_SHA256="597893282ac8c6ab1a4073977f2362990184599643b4c5ee34870a8215783a16"
-
-EXIT_OK=0
-EXIT_FAIL=1
-EXIT_INVALID=2
 
 VERSION=""
 ARCH="arm"
 TYPE="firmware"
 BINARY=""
-CONTAINER=""
-WORK_DIR=""
-IMAGE_TAG=""
-IMAGE_ID=""
-FINAL_WRITTEN=false
-
-# ── logging ──────────────────────────────────────────────────────────────────
-
-log_info()  { echo "[INFO]  $*"; }
-log_warn()  { echo "[WARN]  $*"; }
-log_error() { echo "[ERROR] $*" >&2; }
-
-# ── results ──────────────────────────────────────────────────────────────────
-
-# An existing COMPARISON_RESULTS.yaml may be another run's: rename it, never delete it.
-keep_existing_results() {
-    [[ -e "${RESULTS_FILE}" ]] || return 0
-    local kept
-    kept="${SCRIPT_DIR}/COMPARISON_RESULTS-kept-$(date -u -r "${RESULTS_FILE}" +%Y%m%dT%H%M%SZ)-$$.yaml"
-    mv -n -- "${RESULTS_FILE}" "${kept}" || abort "Could not move the existing COMPARISON_RESULTS.yaml aside"
-    log_warn "Existing COMPARISON_RESULTS.yaml renamed to ${kept##*/}"
-}
-
-write_yaml() {
-    local verdict="$1" notes="$2"
-    keep_existing_results
-    {
-        echo "script_version: ${SCRIPT_VERSION}"
-        echo "verdict: ${verdict}"
-        echo "notes: |"
-        printf '%s\n' "${notes}" | sed 's/^/  /'
-    } > "${RESULTS_FILE}"
-    FINAL_WRITTEN=true
-    log_info "Result: ${verdict}"
-}
-
-# ABS publishes any YAML it finds, so only a real verdict writes one: ftbfs is for
-# a failed source build only. abort/invalid exit without a YAML.
-ftbfs()     { write_yaml "ftbfs"            "$1"; exit "${EXIT_FAIL}"; }
-not_repro() { write_yaml "not_reproducible" "$1"; exit "${EXIT_FAIL}"; }
-repro()     { write_yaml "reproducible"     "$1"; exit "${EXIT_OK}";  }
-abort()     { log_error "$1; no verdict"; FINAL_WRITTEN=true; exit "${EXIT_FAIL}"; }
-invalid()   { log_error "$1"; FINAL_WRITTEN=true; exit "${EXIT_INVALID}"; }
-
-handle_err() {
-    trap - ERR
-    abort "Unexpected error at line $1"
-}
-trap 'handle_err $LINENO' ERR
-trap 'trap - ERR; log_error "Interrupted; no verdict"; FINAL_WRITTEN=true; exit 130' INT TERM
-
-# EXIT: remove this run's image and hand the workspace back to the caller. A run
-# that ends without a verdict writes no YAML.
-cleanup() {
-    local rc=$?
-    trap - ERR
-    set +e
-    if [[ -n "${WORK_DIR}" && -d "${WORK_DIR}" && -n "${CONTAINER}" ]]; then
-        if [[ "${CONTAINER}" == podman ]]; then
-            podman unshare chown -R 0:0 "${WORK_DIR}" >/dev/null 2>&1
-        elif [[ -n "${IMAGE_ID}" ]]; then
-            docker run --rm -v "${WORK_DIR}:/w" "${IMAGE_ID}" chown -R "$(id -u):$(id -g)" /w >/dev/null 2>&1
-        fi
-        chmod -R u+rwX "${WORK_DIR}" 2>/dev/null
-        local foreign
-        foreign="$(find "${WORK_DIR}" ! -user "$(id -u)" 2>/dev/null | wc -l)"
-        [[ "${foreign}" == 0 ]] || log_warn "${foreign} workspace entries not owned by you: ${WORK_DIR}"
-    fi
-    [[ -n "${IMAGE_TAG}" && -n "${CONTAINER}" ]] && "${CONTAINER}" rmi -f "${IMAGE_TAG}" >/dev/null 2>&1
-    if [[ "${FINAL_WRITTEN}" != true ]]; then
-        log_error "Run ended (exit ${rc}) before a verdict; no COMPARISON_RESULTS.yaml written"
-        [[ ${rc} -eq 0 ]] && rc=${EXIT_FAIL}
-    fi
-    exit "${rc}"
-}
-trap cleanup EXIT
-
-[[ "$(id -u)" -ne 0 ]] || invalid "Run as a normal user, not root."
 
 # ── arguments ────────────────────────────────────────────────────────────────
 
@@ -153,16 +128,16 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --version)       VERSION="${2:-}"; shift 2 || shift ;;
-        --arch)          ARCH="${2:-}";    shift 2 || shift ;;
-        --type)          TYPE="${2:-}";    shift 2 || shift ;;
-        --binary|--apk)  BINARY="${2:-}";  shift 2 || shift ;;
-        --help|-h)       usage; FINAL_WRITTEN=true; exit "${EXIT_OK}" ;;
-        *)               log_warn "Unknown parameter ignored: $1"; shift ;;
+        --version)       ws_require_value "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
+        --arch)          ws_require_value "$1" "${2:-}"; ARCH="$2";    shift 2 ;;
+        --type)          ws_require_value "$1" "${2:-}"; TYPE="$2";    shift 2 ;;
+        --binary|--apk)  ws_require_value "$1" "${2:-}"; BINARY="$2";  shift 2 ;;
+        --help|-h)       usage; exit 0 ;;
+        *)               ws_unknown_arg "$1" "${2:-}"; shift "${WS_SHIFT}" ;;
     esac
 done
 
-[[ -n "${VERSION}" || -n "${BINARY}" ]] || invalid "Provide --version <X.Y.Z> or --binary <path>."
+[[ -n "${VERSION}" || -n "${BINARY}" ]] || ws_invalid "Provide --version <X.Y.Z> or --binary <path>."
 
 # --binary: the main firmware (shellos-YYYYMMDD-X.Y.Z.bin), the bootloader
 # (shellos-bootloader-YYYYMMDD-X.Y.Z.bin), the Bitcoin-only firmware
@@ -177,15 +152,17 @@ pick_one() {  # dir pattern label [exclude] → PICKED
     local found not=()
     [[ -n "${4:-}" ]] && not=(! -name "$4")
     mapfile -t found < <(find "$1" -maxdepth 1 -type f -name "$2" "${not[@]}" | sort)
-    [[ ${#found[@]} -le 1 ]] || invalid "More than one $3 in $1."
+    [[ ${#found[@]} -le 1 ]] || ws_invalid "More than one $3 in $1."
     PICKED="${found[0]:-}"
 }
 if [[ -n "${BINARY}" ]]; then
+    [[ -e "${BINARY}" ]] || ws_invalid "Binary not found: ${BINARY}"
+    BINARY="$(readlink -f "${BINARY}")"   # container mounts need an absolute path
     if [[ -d "${BINARY}" ]]; then
         pick_one "${BINARY}" 'shellos-[0-9]*.bin' firmware '*btc*';   FW_BIN="${PICKED}"
         pick_one "${BINARY}" 'shellos-bootloader-*.bin' bootloader;   BL_BIN="${PICKED}"
         pick_one "${BINARY}" 'shellos-*btc*.bin' "Bitcoin-only firmware"; BTC_BIN="${PICKED}"
-        [[ -n "${FW_BIN}${BL_BIN}${BTC_BIN}" ]] || invalid "No shellos-*.bin in ${BINARY}."
+        [[ -n "${FW_BIN}${BL_BIN}${BTC_BIN}" ]] || ws_invalid "No shellos-*.bin in ${BINARY}."
     elif [[ -f "${BINARY}" ]]; then
         case "$(basename "${BINARY}")" in
             *bootloader*) BL_BIN="${BINARY}" ;;
@@ -193,98 +170,94 @@ if [[ -n "${BINARY}" ]]; then
             *)            FW_BIN="${BINARY}" ;;
         esac
     else
-        invalid "Binary not found: ${BINARY}"
+        ws_invalid "Not a file or directory: ${BINARY}"
     fi
     APP_BIN="${FW_BIN:-${BL_BIN:-${BTC_BIN}}}"
     BIN_VERSION="$(basename "${APP_BIN}" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
     if [[ -z "${VERSION}" ]]; then
         VERSION="${BIN_VERSION}"
-        [[ -n "${VERSION}" ]] || invalid "Cannot derive version from binary name."
-        log_info "Derived version from binary: ${VERSION}"
+        [[ -n "${VERSION}" ]] || ws_invalid "Cannot derive version from binary name."
+        ws_info "Derived version from binary: ${VERSION}"
     elif [[ -n "${BIN_VERSION}" && "${BIN_VERSION}" != "${VERSION}" ]]; then
-        invalid "--version ${VERSION} does not match binary name version ${BIN_VERSION}."
+        ws_invalid "--version ${VERSION} does not match binary name version ${BIN_VERSION}."
     fi
 fi
 
-[[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || invalid "Invalid version format: ${VERSION}"
+[[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ws_invalid "Invalid version format: ${VERSION}"
 
-# ── container runtime (must answer info; broken podman falls through) ───────
+# ── results lock, container engine, per-run workspace ───────────────────────
 
-if command -v podman &>/dev/null && podman info >/dev/null 2>&1; then
-    CONTAINER="podman"
-elif command -v docker &>/dev/null && docker info >/dev/null 2>&1; then
-    CONTAINER="docker"
-else
-    invalid "A working podman or docker is required."
-fi
-log_info "Container runtime: ${CONTAINER}"
-
-# ── per-run workspace in the caller's directory ──────────────────────────────
-
-keep_existing_results
-
-RUN_ID="$(date +%s)-$$"
-WORK_DIR="$(pwd -P)/keycardshell_verification_${VERSION}_${RUN_ID}"
-mkdir -- "${WORK_DIR}" || invalid "Cannot create workspace ${WORK_DIR}"
+ws_results_init
+ws_engine
+ws_workspace keycardshell "${VERSION}"
+WORK_DIR="${WS_WORKDIR}"
 mkdir -- "${WORK_DIR}/tools"
-IMAGE_TAG="keycardshell-build-${VERSION}-${RUN_ID}"
-log_info "Version:  ${VERSION}"
-log_info "Work dir: ${WORK_DIR}"
+IMAGE_TAG="keycardshell-build-${VERSION}-${WS_RUN_ID}"
+RUN_NAME="keycardshell-run-${VERSION}-${WS_RUN_ID}"
+ws_info "Version:  ${VERSION}"
 
 # ── official binaries (firmware + bootloader + Bitcoin-only) ─────────────────
 
 mkdir -- "${WORK_DIR}/official"
 BL_PUBLISHED=true
 BTC_PUBLISHED=true
+SUMS=""   # upstream's shellos-vX.Y.Z-sha256.txt, published from v1.4.0
 if [[ -z "${FW_BIN}" || -z "${BL_BIN}" || -z "${BTC_BIN}" ]]; then
-    log_info "Fetching release info for v${VERSION} from GitHub..."
-    AUTH=()
-    [[ -n "${GITHUB_TOKEN:-}" ]] && AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-    RELEASE_JSON="$(curl -sf "${AUTH[@]}" "https://api.github.com/repos/keycard-tech/keycard-shell/releases/tags/v${VERSION}")" \
-        || abort "Failed to fetch release info for v${VERSION}"
+    ws_info "Fetching release info for v${VERSION} from GitHub..."
+    ws_fetch "https://api.github.com/repos/keycard-tech/keycard-shell/releases/tags/v${VERSION}" "${WORK_DIR}/release.json"
     asset_url() {
-        printf '%s' "${RELEASE_JSON}" | grep -oE "\"browser_download_url\": *\"[^\"]*/$1\"" \
+        grep -oE "\"browser_download_url\": *\"[^\"]*/$1\"" "${WORK_DIR}/release.json" \
             | sed -E 's/.*"(https:[^"]+)"$/\1/' | head -1 || true
     }
     if [[ -z "${FW_BIN}" ]]; then
         # Exact name: from v1.5.3 the Bitcoin-only file is shellos-YYYYMMDD-X.Y.Z-btc-only.bin.
         URL="$(asset_url "shellos-[0-9]{8}-${VERSION//./[.]}[.]bin")"
-        [[ -n "${URL}" ]] || abort "No shellos-YYYYMMDD-${VERSION}.bin asset in release v${VERSION}"
+        [[ -n "${URL}" ]] || ws_no_verdict "No shellos-YYYYMMDD-${VERSION}.bin asset in release v${VERSION}"
         FW_BIN="${WORK_DIR}/official/$(basename "${URL}")"
-        log_info "Downloading $(basename "${URL}")..."
-        curl -sfL -o "${FW_BIN}" "${URL}" || abort "Failed to download the official firmware"
+        ws_info "Downloading $(basename "${URL}")..."
+        ws_fetch "${URL}" "${FW_BIN}"
     fi
     if [[ -z "${BL_BIN}" ]]; then
         URL="$(asset_url "shellos-bootloader-[0-9]{8}-[^\"/]*\\.bin")"
         if [[ -n "${URL}" ]]; then
             BL_BIN="${WORK_DIR}/official/$(basename "${URL}")"
-            log_info "Downloading $(basename "${URL}")..."
-            curl -sfL -o "${BL_BIN}" "${URL}" || abort "Failed to download the official bootloader"
+            ws_info "Downloading $(basename "${URL}")..."
+            ws_fetch "${URL}" "${BL_BIN}"
         else
             BL_PUBLISHED=false
-            log_warn "Release v${VERSION} publishes no bootloader binary."
+            ws_warn "Release v${VERSION} publishes no bootloader binary."
         fi
     fi
     if [[ -z "${BTC_BIN}" ]]; then
         URL="$(asset_url "shellos-[^\"/]*btc[^\"/]*\\.bin")"
         if [[ -n "${URL}" ]]; then
             BTC_BIN="${WORK_DIR}/official/$(basename "${URL}")"
-            log_info "Downloading $(basename "${URL}")..."
-            curl -sfL -o "${BTC_BIN}" "${URL}" || abort "Failed to download the official Bitcoin-only firmware"
+            ws_info "Downloading $(basename "${URL}")..."
+            ws_fetch "${URL}" "${BTC_BIN}"
         else
             BTC_PUBLISHED=false
-            log_warn "Release v${VERSION} publishes no Bitcoin-only firmware."
+            ws_warn "Release v${VERSION} publishes no Bitcoin-only firmware."
         fi
+    fi
+    URL="$(asset_url "shellos-v${VERSION//./[.]}-sha256[.]txt")"
+    if [[ -n "${URL}" ]]; then
+        SUMS="${WORK_DIR}/official/$(basename "${URL}")"
+        ws_fetch "${URL}" "${SUMS}"
+    else
+        ws_warn "Release v${VERSION} publishes no checksum file."
     fi
 fi
 APP_BIN="${APP_BIN:-${FW_BIN}}"
-log_info "Official firmware:   ${FW_BIN}"
-${BL_PUBLISHED} && log_info "Official bootloader: ${BL_BIN}"
-${BTC_PUBLISHED} && log_info "Official Bitcoin-only firmware: ${BTC_BIN}"
+ws_info "Official firmware:   ${FW_BIN}"
+${BL_PUBLISHED} && ws_info "Official bootloader: ${BL_BIN}"
+${BTC_PUBLISHED} && ws_info "Official Bitcoin-only firmware: ${BTC_BIN}"
+HASHES=("$(ws_sha256 "${FW_BIN}")")   # official files, for the YAML
+${BL_PUBLISHED} && HASHES+=("$(ws_sha256 "${BL_BIN}")")
+${BTC_PUBLISHED} && HASHES+=("$(ws_sha256 "${BTC_BIN}")")
 
 # ── inline upstream Python tools ─────────────────────────────────────────────
 #
-# These files are copied verbatim from upstream v1.3.0 (commit 961382b):
+# These files are copied from upstream v1.3.0 (commit 961382b):
 # https://github.com/keycard-tech/keycard-shell/tree/v1.3.0/tools/
 #
 # They are written to ${WORK_DIR}/tools/ and COPYed into the container
@@ -549,8 +522,12 @@ WORKDIR /build/keycard-shell
 
 # Install Python dependencies declared in pyproject.toml. Upstream ships no
 # uv.lock, so resolution (here and in every later "uv run") is limited to
-# packages published before a fixed date.
-ENV UV_EXCLUDE_NEWER=${PY_EXCLUDE_NEWER}
+# packages published before the tag's commit date, or PY_EXCLUDE_NEWER if that is later.
+RUN mkdir -p /etc/uv \
+    && TAG_DATE="$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)" \
+    && CUTOFF="$(printf '%s\n' "${TAG_DATE}" "${PY_EXCLUDE_NEWER}" | LC_ALL=C sort | tail -n 1)" \
+    && echo "exclude-newer = \"${CUTOFF}\"" > /etc/uv/uv.toml \
+    && cat /etc/uv/uv.toml
 RUN uv venv && uv sync
 
 # Overwrite the repo's Python tools with our inlined copies (from build context)
@@ -577,24 +554,22 @@ TOOLCHAIN_ARCHIVE="${WORK_DIR}/toolchain.tar.xz"
 TOOLCHAIN_EXTRACTED="arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi"
 TOOLCHAIN_HOST="${WORK_DIR}/toolchain/arm-gnu-toolchain-15.2.rel1"
 
-log_info "Downloading ARM GNU Toolchain 15.2.rel1 (~148 MB)..."
-curl -sfL -o "${TOOLCHAIN_ARCHIVE}" \
-    "https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/binrel/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi.tar.xz" \
-    || abort "Toolchain download failed"
+ws_info "Downloading ARM GNU Toolchain 15.2.rel1 (~148 MB)..."
 # sha256 published by Arm next to the archive (.sha256asc)
-echo "${TOOLCHAIN_SHA256}  ${TOOLCHAIN_ARCHIVE}" | sha256sum -c - \
-    || abort "Toolchain archive sha256 mismatch"
+ws_fetch "https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/binrel/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi.tar.xz" \
+    "${TOOLCHAIN_ARCHIVE}" "${TOOLCHAIN_SHA256}"
 mkdir -p "${WORK_DIR}/toolchain"
 tar -xf "${TOOLCHAIN_ARCHIVE}" -C "${WORK_DIR}/toolchain" \
-    || abort "Toolchain extraction failed"
+    || ws_no_verdict "Toolchain extraction failed"
 mv "${WORK_DIR}/toolchain/${TOOLCHAIN_EXTRACTED}" "${TOOLCHAIN_HOST}" \
-    || abort "Toolchain move failed"
+    || ws_no_verdict "Toolchain move failed"
 rm -f "${TOOLCHAIN_ARCHIVE}"
 
 # ── build environment image (no toolchain layer) ─────────────────────────────
 
-log_info "Building container image ${IMAGE_TAG}..."
-"${CONTAINER}" build \
+ws_info "Building container image ${IMAGE_TAG}..."
+ws_track_image "${IMAGE_TAG}"
+ws_ctr build \
     --build-arg VERSION="${VERSION}" \
     --build-arg APT_SNAPSHOT="${APT_SNAPSHOT}" \
     --build-arg UV_VERSION="${UV_VERSION}" \
@@ -602,12 +577,12 @@ log_info "Building container image ${IMAGE_TAG}..."
     -t "${IMAGE_TAG}" \
     -f "${WORK_DIR}/Dockerfile" \
     "${WORK_DIR}" 2>&1 | tee "${WORK_DIR}/build.log" \
-    || abort "Container build (clone, apt, uv) failed — see ${WORK_DIR}/build.log"
+    || ws_no_verdict "Container build (clone, apt, uv) failed — see ${WORK_DIR}/build.log"
 
 # Resolve to image ID so subsequent run calls never trigger a registry lookup
-IMAGE_ID="$("${CONTAINER}" images -q "${IMAGE_TAG}" 2>/dev/null | head -1)"
-[[ -n "${IMAGE_ID}" ]] || abort "Image not found after build"
-log_info "Image ID: ${IMAGE_ID}"
+IMAGE_ID="$(ws_ctr images -q "${IMAGE_TAG}" 2>/dev/null | head -1)"
+[[ -n "${IMAGE_ID}" ]] || ws_no_verdict "Image not found after build"
+ws_info "Image ID: ${IMAGE_ID}"
 
 # ── cmake configure + build (toolchain mounted from host) ────────────────────
 
@@ -616,54 +591,94 @@ mkdir -p "${WORK_DIR}/build-output"
 # that publishes a Bitcoin-only binary the tag cannot build is a failed source build.
 BUILT_FILES="build/shellos.bin build/shellos-bootloader.bin build/shellos-bootloader.elf deployment/bootloader-pubkey.txt"
 ${BTC_PUBLISHED} && BUILT_FILES="${BUILT_FILES} build/shellos-btc.bin"
-log_info "Running cmake configure + build (toolchain mounted, ~5 min)..."
-"${CONTAINER}" run --rm \
+ws_info "Running cmake configure + build (toolchain mounted, no network, ~5 min)..."
+# Only a compiler or linker error, or a published variant the tag does not build, says
+# something about the source. Any other failure (runtime, kill, disk, tool) is no verdict.
+cmake_failed() {
+    local infra='No space left on device|Disk quota exceeded|Cannot allocate memory|(^|[[:space:]])Killed([[:space:]]|$)'
+    local src='\.(c|h|s|S):[0-9]+(:[0-9]+)?: (fatal )?error:|undefined reference to|multiple definition of|region .* overflowed by|cannot stat .build/shellos'
+    local log="${WORK_DIR}/cmake.log" hit
+    if ! grep -qE "${infra}" "${log}" && hit="$(grep -m1 -E "${src}" "${log}")"; then
+        ws_error "cmake build failed: ${hit:0:200}"
+        ws_write_yaml ftbfs "cmake build of tag v${VERSION} failed: ${hit:0:200}" "${HASHES[@]}"
+        exit "${WS_EXIT_FAIL}"
+    fi
+    ws_no_verdict "cmake build failed without a compiler or linker error, see ${log}"
+}
+ws_track_container "${RUN_NAME}"
+ws_ctr run --rm --name "${RUN_NAME}" --network none \
     -v "${TOOLCHAIN_HOST}:/build/keycard-shell/toolchain/arm-gnu-toolchain-15.2.rel1:ro" \
     -v "${WORK_DIR}/build-output:/output:rw" \
     "${IMAGE_ID}" \
     sh -c "cd /build/keycard-shell && cmake --preset release && cmake --build --preset release && cp ${BUILT_FILES} /output/" \
-    2>&1 | tee -a "${WORK_DIR}/build.log" \
-    || ftbfs "cmake build failed — see ${WORK_DIR}/build.log"
-
-
+    2>&1 | tee "${WORK_DIR}/cmake.log" \
+    || cmake_failed
 
 # ── gather metadata ───────────────────────────────────────────────────────────
 
-log_info "Getting commit hash..."
-COMMIT="$("${CONTAINER}" run --rm "${IMAGE_ID}" \
-    sh -c "git -C /build/keycard-shell rev-parse HEAD")" || COMMIT="unknown"
+ws_info "Getting commit hash..."
+COMMIT="$(ws_ctr run --rm "${IMAGE_ID}" \
+    sh -c "git -C /build/keycard-shell rev-parse HEAD")" || ws_no_verdict "could not read the commit"
+PY_CUTOFF="$(ws_ctr run --rm "${IMAGE_ID}" cut -d'"' -f2 /etc/uv/uv.toml)" || ws_no_verdict "could not read the Python package cutoff"
 
-APP_HASH="$(sha256sum "${APP_BIN}" | cut -d' ' -f1)"
+APP_HASH="$(ws_sha256 "${APP_BIN}")"
 RELEASE_DATE="$(basename "${APP_BIN}" | grep -oE '[0-9]{8}' | head -1 || true)"
 FW_NAME="$(basename "${FW_BIN}")"
 OUT="${WORK_DIR}/build-output"
 
 # Two byte ranges of a file (before / after the 64 bytes at 588-651).
 chunks() {
-    "${CONTAINER}" run --rm -v "$1:/f.bin:ro" "${IMAGE_ID}" sh -c "
+    ws_ctr run --rm -v "$1:/f.bin:ro" "${IMAGE_ID}" sh -c "
         dd if=/f.bin bs=1 count=588 2>/dev/null | sha256sum | cut -d' ' -f1
         dd if=/f.bin bs=1 skip=652  2>/dev/null | sha256sum | cut -d' ' -f1"
+}
+# A file downloaded from the release must have the checksum upstream publishes for it; if
+# not, the file is bad and there is no verdict. A --binary file is compared as supplied.
+check_published() {  # official-file name-regex hash
+    [[ -n "${SUMS}" && "$1" == "${WORK_DIR}/official/"* ]] || return 0
+    local want
+    want="$(grep -m1 -E "^[0-9a-f]{64}  $2\$" "${SUMS}" | cut -c1-64 || true)"
+    if [[ -z "${want}" ]]; then
+        ws_warn "${SUMS##*/} lists no checksum for ${1##*/}"
+    elif [[ "${want}" == "$3" ]]; then
+        ws_info "${1##*/}: matches upstream's published checksum ${want}"
+    else
+        ws_no_verdict "${1##*/} fails upstream's published checksum: expected ${want}, got $3"
+    fi
+}
+# On a mismatch only: differing bytes as "offset official built" (offset from 0, bytes in
+# octal), without the 64 bytes at 588-651 when $4 is "skip". Goes to a file; evidence only.
+DIFF_FILE="${WORK_DIR}/diff_full.txt"
+add_diff() {  # name official built [skip]
+    {
+        echo "# $1: official $(stat -c %s "$2") bytes, built $(stat -c %s "$3") bytes"
+        ws_ctr run --rm -v "$2:/o.bin:ro" -v "$3:/b.bin:ro" "${IMAGE_ID}" sh -c \
+            "cmp -l /o.bin /b.bin | awk -v s='${4:-}' '{o=\$1-1} s==\"\"||o<588||o>651 {print o,\$2,\$3}'"
+    } >> "${DIFF_FILE}" 2>&1 || ws_no_verdict "could not write the diff for $1"
 }
 mark() { [[ "$1" == "$2" ]] && echo "1 (MATCHES)" || echo "0 (DOESN'T MATCH)"; }
 
 # ── firmware, method 1: firmware-hash.py (Keycard's own tool) ────────────────
 
-log_info "Firmware method 1: firmware-hash.py on built and official binaries..."
+ws_info "Firmware method 1: firmware-hash.py on built and official binaries..."
 fw_hash() {
-    "${CONTAINER}" run --rm -v "$1:/f.bin:ro" "${IMAGE_ID}" \
+    ws_ctr run --rm -v "$1:/f.bin:ro" "${IMAGE_ID}" \
         sh -c "cd /build/keycard-shell && uv run python tools/firmware-hash.py -b /f.bin"
 }
-BUILT_HASH="$(fw_hash "${OUT}/shellos.bin")"   || abort "firmware-hash.py failed on built firmware"
-OFFICIAL_HASH="$(fw_hash "${FW_BIN}")"         || abort "firmware-hash.py failed on official firmware"
+BUILT_HASH="$(fw_hash "${OUT}/shellos.bin")"   || ws_no_verdict "firmware-hash.py failed on built firmware"
+OFFICIAL_HASH="$(fw_hash "${FW_BIN}")"         || ws_no_verdict "firmware-hash.py failed on official firmware"
+
+check_published "${FW_BIN}" "shellos-[0-9]{8}-${VERSION//./[.]}[.]bin" "${OFFICIAL_HASH}"
 
 # ── firmware, method 2: dd over the same byte ranges ─────────────────────────
 
-log_info "Firmware method 2: dd chunks..."
-DD_FW_BUILT="$(chunks "${OUT}/shellos.bin")" || abort "dd failed on built firmware"
-DD_FW_OFFICIAL="$(chunks "${FW_BIN}")"       || abort "dd failed on official firmware"
+ws_info "Firmware method 2: dd chunks..."
+DD_FW_BUILT="$(chunks "${OUT}/shellos.bin")" || ws_no_verdict "dd failed on built firmware"
+DD_FW_OFFICIAL="$(chunks "${FW_BIN}")"       || ws_no_verdict "dd failed on official firmware"
 
 FW_PASS=false
 [[ "${BUILT_HASH}" == "${OFFICIAL_HASH}" && "${DD_FW_BUILT}" == "${DD_FW_OFFICIAL}" ]] && FW_PASS=true
+${FW_PASS} || add_diff "${FW_NAME}" "${FW_BIN}" "${OUT}/shellos.bin" skip
 
 # ── Bitcoin-only firmware: same two methods as the main firmware ─────────────
 # Signed like the main firmware (production key in the release, throwaway key in our
@@ -673,12 +688,14 @@ BTC_PASS=true
 BTC_LINES=()
 if ${BTC_PUBLISHED}; then
     BTC_NAME="$(basename "${BTC_BIN}")"
-    log_info "Bitcoin-only firmware: firmware-hash.py and dd chunks..."
-    BTC_BUILT_HASH="$(fw_hash "${OUT}/shellos-btc.bin")" || abort "firmware-hash.py failed on built Bitcoin-only firmware"
-    BTC_OFFICIAL_HASH="$(fw_hash "${BTC_BIN}")"          || abort "firmware-hash.py failed on official Bitcoin-only firmware"
-    DD_BTC_BUILT="$(chunks "${OUT}/shellos-btc.bin")"    || abort "dd failed on built Bitcoin-only firmware"
-    DD_BTC_OFFICIAL="$(chunks "${BTC_BIN}")"             || abort "dd failed on official Bitcoin-only firmware"
+    ws_info "Bitcoin-only firmware: firmware-hash.py and dd chunks..."
+    BTC_BUILT_HASH="$(fw_hash "${OUT}/shellos-btc.bin")" || ws_no_verdict "firmware-hash.py failed on built Bitcoin-only firmware"
+    BTC_OFFICIAL_HASH="$(fw_hash "${BTC_BIN}")"          || ws_no_verdict "firmware-hash.py failed on official Bitcoin-only firmware"
+    DD_BTC_BUILT="$(chunks "${OUT}/shellos-btc.bin")"    || ws_no_verdict "dd failed on built Bitcoin-only firmware"
+    DD_BTC_OFFICIAL="$(chunks "${BTC_BIN}")"             || ws_no_verdict "dd failed on official Bitcoin-only firmware"
     [[ "${BTC_BUILT_HASH}" == "${BTC_OFFICIAL_HASH}" && "${DD_BTC_BUILT}" == "${DD_BTC_OFFICIAL}" ]] || BTC_PASS=false
+    check_published "${BTC_BIN}" "shellos-btc-[0-9]{8}-${VERSION//./[.]}[.]bin" "${BTC_OFFICIAL_HASH}"
+    ${BTC_PASS} || add_diff "${BTC_NAME}" "${BTC_BIN}" "${OUT}/shellos-btc.bin" skip
     BTC_LINES=(
         "${BTC_NAME} - firmware-hash.py (skips signature bytes 588-651) - ${BTC_BUILT_HASH} - $(mark "${BTC_BUILT_HASH}" "${BTC_OFFICIAL_HASH}")"
         "${BTC_NAME} - dd bytes 0-587 (before signature) - $(head -1 <<< "${DD_BTC_BUILT}") - $(mark "$(head -1 <<< "${DD_BTC_BUILT}")" "$(head -1 <<< "${DD_BTC_OFFICIAL}")")"
@@ -689,7 +706,9 @@ fi
 # ── bootloader: rebuild with the official key bytes, compare whole files ─────
 # The bootloader is unsigned; bytes 588-651 hold the 64-byte firmware
 # verification key that bootloader-perso.py writes from deployment/
-# bootloader-pubkey.txt. Our build used a random key, so we copy the official
+# bootloader-pubkey.txt. Upstream's release workflow fills that file with random bytes
+# (openssl rand -hex 64, read at v1.4.0 to v1.5.4), so the published key is not the production key and differs per
+# release. Our build used its own random bytes, so we copy the official
 # file's 64 bytes into a key file, personalise our own bootloader ELF with it,
 # and require the result to equal the official file byte for byte.
 
@@ -699,22 +718,24 @@ if ${BL_PUBLISHED}; then
     BL_NAME="$(basename "${BL_BIN}")"
     OUR_KEY="$(tr -d ' \n' < "${OUT}/bootloader-pubkey.txt")"
     [[ "$(od -An -v -tx1 -j588 -N64 "${OUT}/shellos-bootloader.bin" | tr -d ' \n')" == "${OUR_KEY}" ]] \
-        || abort "Built bootloader key is not at bytes 588-651; layout changed"
+        || ws_no_verdict "Built bootloader key is not at bytes 588-651; layout changed"
     od -An -v -tx1 -j588 -N64 "${BL_BIN}" | tr -d ' \n' > "${OUT}/official-bootloader-key.txt"
-    log_info "Bootloader: personalising our ELF with the official key bytes..."
-    "${CONTAINER}" run --rm \
+    ws_info "Bootloader: personalising our ELF with the official key bytes..."
+    ws_ctr run --rm \
         -v "${TOOLCHAIN_HOST}:/build/keycard-shell/toolchain/arm-gnu-toolchain-15.2.rel1:ro" \
         -v "${OUT}:/output:rw" "${IMAGE_ID}" sh -c "
         cd /build/keycard-shell && cp /output/shellos-bootloader.elf /tmp/bl.elf &&
         OBJCOPY=/build/keycard-shell/toolchain/arm-gnu-toolchain-15.2.rel1/bin/arm-none-eabi-objcopy \
         uv run python tools/bootloader-perso.py -p /output/official-bootloader-key.txt \
             -e /tmp/bl.elf -o /output/shellos-bootloader-official-key.bin" \
-        2>&1 | tee -a "${WORK_DIR}/build.log" || abort "bootloader-perso.py failed"
-    BL_OFFICIAL_SHA="$(sha256sum "${BL_BIN}" | cut -d' ' -f1)"
-    BL_REBUILT_SHA="$(sha256sum "${OUT}/shellos-bootloader-official-key.bin" | cut -d' ' -f1)"
-    DD_BL_BUILT="$(chunks "${OUT}/shellos-bootloader.bin")" || abort "dd failed on built bootloader"
-    DD_BL_OFFICIAL="$(chunks "${BL_BIN}")"                  || abort "dd failed on official bootloader"
+        2>&1 | tee -a "${WORK_DIR}/build.log" || ws_no_verdict "bootloader-perso.py failed"
+    BL_OFFICIAL_SHA="$(ws_sha256 "${BL_BIN}")"
+    check_published "${BL_BIN}" "shellos-bootloader-[0-9]{8}-${VERSION//./[.]}[.]bin" "${BL_OFFICIAL_SHA}"
+    BL_REBUILT_SHA="$(ws_sha256 "${OUT}/shellos-bootloader-official-key.bin")"
+    DD_BL_BUILT="$(chunks "${OUT}/shellos-bootloader.bin")" || ws_no_verdict "dd failed on built bootloader"
+    DD_BL_OFFICIAL="$(chunks "${BL_BIN}")"                  || ws_no_verdict "dd failed on official bootloader"
     [[ "${BL_REBUILT_SHA}" == "${BL_OFFICIAL_SHA}" && "${DD_BL_BUILT}" == "${DD_BL_OFFICIAL}" ]] || BL_PASS=false
+    ${BL_PASS} || add_diff "${BL_NAME} (built file has the official key bytes)" "${BL_BIN}" "${OUT}/shellos-bootloader-official-key.bin"
     BL_LINES=(
         "${BL_NAME} - whole file, our build + official key bytes 588-651 - ${BL_REBUILT_SHA} - $(mark "${BL_REBUILT_SHA}" "${BL_OFFICIAL_SHA}")"
         "${BL_NAME} - our build, dd bytes 0-587 - $(head -1 <<< "${DD_BL_BUILT}") - $(mark "$(head -1 <<< "${DD_BL_BUILT}")" "$(head -1 <<< "${DD_BL_OFFICIAL}")")"
@@ -735,33 +756,26 @@ ALL_LINES=("${FW_LINES[@]}" "${BL_LINES[@]}" "${BTC_LINES[@]}")
 MATCHES=0
 for line in "${ALL_LINES[@]}"; do [[ "${line}" == *"1 (MATCHES)" ]] && MATCHES=$((MATCHES + 1)); done
 
-echo "===== Begin Results ====="
-echo "appId:          keycard-shell"
-echo "signer:         N/A"
-echo "apkVersionName: ${VERSION}"
-echo "apkVersionCode: ${RELEASE_DATE}"
-echo "verdict:        ${VERDICT}"
-echo "appHash:        ${APP_HASH}"
-echo "commit:         ${COMMIT}"
-echo "scriptVersion:  ${SCRIPT_VERSION}"
-echo "scriptHash:     ${SCRIPT_HASH}"
-echo ""
-echo "Diff:"
-printf '%s\n' "${ALL_LINES[@]}"
-${BL_PUBLISHED} || echo "Bootloader: not published for v${VERSION}."
-${BTC_PUBLISHED} || echo "Bitcoin-only firmware: not published for v${VERSION}."
-echo ""
-echo "SUMMARY"
-echo "total: ${#ALL_LINES[@]}"
-echo "matches: ${MATCHES}"
-echo "mismatches: $(( ${#ALL_LINES[@]} - MATCHES ))"
-echo ""
-echo "Tag: v${VERSION} (commit ${COMMIT}); tag signature not checked (verify with: git verify-tag v${VERSION})"
-echo "===== End Results ====="
-echo "Official firmware sha256:   $(sha256sum "${FW_BIN}" | cut -d' ' -f1)"
+DIFF_TEXT="$(
+    printf '%s\n' "${ALL_LINES[@]}"
+    ${BL_PUBLISHED} || echo "Bootloader: not published for v${VERSION}."
+    ${BTC_PUBLISHED} || echo "Bitcoin-only firmware: not published for v${VERSION}."
+    echo ""
+    echo "SUMMARY"
+    echo "total: ${#ALL_LINES[@]}"
+    echo "matches: ${MATCHES}"
+    echo "mismatches: $(( ${#ALL_LINES[@]} - MATCHES ))"
+    echo ""
+    echo "Tag: v${VERSION} (commit ${COMMIT}); tag signature not checked (verify with: git verify-tag v${VERSION})"
+)"
+ws_results_block keycard-shell N/A "${VERSION}" "${RELEASE_DATE}" "${VERDICT}" "${APP_HASH}" "${COMMIT}" "${DIFF_TEXT}"
+[[ ! -s "${DIFF_FILE}" ]] || ws_diff_preview "${DIFF_FILE}"
+echo "Publish appHash (the official file as downloaded); the hashes below are for reference."
+echo "Official firmware sha256:   $(ws_sha256 "${FW_BIN}")"
 ${BL_PUBLISHED} && echo "Official bootloader sha256: ${BL_OFFICIAL_SHA}"
 ${BL_PUBLISHED} && echo "Official bootloader key bytes 588-651: $(cat "${OUT}/official-bootloader-key.txt")"
-${BTC_PUBLISHED} && echo "Official Bitcoin-only firmware sha256: $(sha256sum "${BTC_BIN}" | cut -d' ' -f1)"
+${BTC_PUBLISHED} && echo "Official Bitcoin-only firmware sha256: $(ws_sha256 "${BTC_BIN}")"
+echo "Python packages: published before ${PY_CUTOFF}"
 echo "Evidence: ${WORK_DIR}"
 
 # ── COMPARISON_RESULTS.yaml ───────────────────────────────────────────────────
@@ -771,19 +785,22 @@ NOTES="Firmware: Keycard's firmware-hash.py over bytes 0-587 and 652-end of the 
 is signed with the production key and our build with a throwaway key. Cross-checked with dd.
 Bootloader: unsigned. Bytes 588-651 hold the firmware verification key; our build is
 personalised with the official file's 64 key bytes and must then equal the official
-bootloader byte for byte (also dd-checked outside those bytes).
+bootloader byte for byte (also dd-checked outside those bytes). Upstream's release workflow
+(read at v1.4.0 to v1.5.4) fills the key with random bytes, so the published bootloader does not hold the production key.
+Not checked: the firmware signatures, and those 64 key bytes.
 Bitcoin-only firmware (when published): target shellos-btc.elf of the same build, compared
 like the main firmware.
-firmware-sign.py and bootloader-perso.py carry a Python 3.10 pathlib patch; other tool
-logic is verbatim upstream."
+The Python tools are upstream's from v1.3.0; firmware-sign.py and bootloader-perso.py carry
+a Python 3.10 pathlib patch."
 ${BL_PUBLISHED} || NOTES="${NOTES}
 Release v${VERSION} publishes no bootloader binary; it was not compared."
 ${BTC_PUBLISHED} || NOTES="${NOTES}
 Release v${VERSION} publishes no Bitcoin-only firmware; it was not compared."
 
 if [[ "${VERDICT}" == reproducible ]]; then
-    repro "${NOTES}"
-else
-    not_repro "Firmware match: ${FW_PASS}; bootloader match: ${BL_PASS}; Bitcoin-only firmware match: ${BTC_PASS}.
-${NOTES}"
+    ws_write_yaml reproducible "${NOTES}" "${HASHES[@]}"
+    exit "${WS_EXIT_OK}"
 fi
+ws_write_yaml not_reproducible "Firmware match: ${FW_PASS}; bootloader match: ${BL_PASS}; Bitcoin-only firmware match: ${BTC_PASS}.
+${NOTES}" "${HASHES[@]}"
+exit "${WS_EXIT_FAIL}"
