@@ -1,0 +1,808 @@
+#!/bin/bash
+# ==============================================================================
+# trezorsafe5_build.sh - Trezor Safe 5 (T3T1) Firmware Reproducible Build Verification
+# ==============================================================================
+# Version:           v0.2.5
+# Organization:      WalletScrutiny.com
+# Last modified by:  Claude Code for Danny
+# Last modified on:  2026-12-17
+# Project:           https://github.com/trezor/trezor-firmware
+# Usage:             trezorsafe5_build.sh --version VERSION [--type TYPE] [--binary PATH]
+#                    [--arch ARCH]
+# ==============================================================================
+# LICENSE: MIT License
+#
+# Changelog is kept outside this file (WalletScrutiny script notes, hardware/trezorSafe5).
+# ==============================================================================
+#
+# TECHNICAL DISCLAIMER:
+# This script is provided for technical analysis and reproducible build verification purposes only.
+# No warranty is provided regarding the security, functionality, or fitness for any particular purpose.
+# Users assume all risks associated with running this script and analyzing the software.
+# This script runs containerized builds and binary comparisons - review all operations before
+# execution. It never connects to, flashes or otherwise touches a hardware device.
+#
+# LEGAL DISCLAIMER:
+# This script is designed for legitimate security research and reproducible build verification.
+# Users are responsible for ensuring compliance with all applicable laws and regulations.
+# The developers assume no liability for any misuse or legal consequences arising from use.
+# By using this script, you acknowledge these disclaimers and accept full responsibility.
+#
+# SCRIPT SUMMARY:
+# The Trezor Safe 5 is model T3T1 (one hardware revision, one firmware file per edition).
+# - Checks the official file's own firmware header (hw_model must be T3T1) when --binary is given
+# - Creates a per-run workspace in the caller's directory (never reused or deleted)
+# - Clones trezor-firmware and checks out tag core/vVERSION
+# - Downloads the official signed firmware from data.trezor.io
+#   (or uses --binary)
+# - Prepares Trezor's build environment with build-docker.sh --init-only (downloads only; a
+#   failure here writes no verdict), then builds with build-docker.sh --no-init
+#   (--targets firmware, one edition, selected models). In that step a failure during its
+#   environment refresh, after every firmware.bin was written, or from the container runtime
+#   (exit 125, 137, 143), a full disk or a kill is no verdict; a failure in the build itself
+#   is ftbfs
+# - Checks Trezor's signatures on the official firmware and on the committed bootloader with
+#   the production keys of the tagged source, offline in the build environment; a failed
+#   check gives no verdict
+# - Gives the workspace the caller's own group without setgid, so a setgid caller folder
+#   cannot break build-docker.sh's chown under rootless podman
+# - Zeroes the official file's 65-byte firmware-header signature at offset 1024 + 959 = 1983
+#   (Safe 5 vendor header is 1024 bytes; python/src/trezorlib/firmware/core.py), refusing to
+#   guess if the TRZV / 1024-byte / TRZF / hw_model header shape does not match
+# - Compares SHA-256 of each zeroed official file with the unsigned local build of the same
+#   revision; the verdict is reproducible only if every compared revision matches
+# - Bootloader: each firmware embeds a prebuilt, signed bootloader committed to the repository
+#   (core/embed/models/<MODEL>/bootloaders/bootloader_<MODEL>.bin). The script reads its version,
+#   clones the matching release tag core/bl<VERSION>, builds the bootloader there with that tag's
+#   own build-docker.sh (--targets bootloader), then fills in the two fields Trezor's signing
+#   adds: the 65-byte signature (0x3BF) is zeroed on both sides, and the code hash at 0x20 in
+#   the committed file must equal the model's hash (models.py) of our built code. The revision is
+#   reproducible only if both the firmware and its bootloader match (as in the Trezor One script).
+# - Prints one results block per revision (appHash = that revision's official file as
+#   downloaded) and writes COMPARISON_RESULTS.yaml next to this script, with the official
+#   file's SHA-256 under hashes: for every verdict, ftbfs included
+# - Exit codes: 0 reproducible; 1 not reproducible, ftbfs or a failure with no verdict;
+#   2 invalid parameters; 130 stopped. A YAML is written only for a real verdict.
+# - Shared steps (engine pick, workspace, traps, YAML, results block, cleanup) come from the
+#   WalletScrutiny library ws-rb-core, pinned by sha256 below (GitLab #1023). Offline:
+#   WS_LIB_FILE=/path/to/ws-rb-core-1.0.0.sh. A missing or altered library: exit 2, no YAML.
+# - Engine: podman if it works, else docker; WS_ENGINE=docker forces docker. build-docker.sh
+#   gets the choice through $DOCKER.
+# ==============================================================================
+
+set -eE
+
+# ---- Globals (paths captured before any cd) ---------------------------------
+SCRIPT_VERSION="v0.2.5"
+SCRIPT_PATH="$(readlink -f "$0")"
+SCRIPT_SHA256=""
+workDir=""
+CONTAINER_NAME=""
+repo="https://github.com/trezor/trezor-firmware.git"
+firmwareType="standard"
+version=""
+BINARY_PATH=""
+ARCH=""
+REVISION_ARG=""
+
+PRODUCT="Trezor Safe 5"
+APP_ID="trezorSafe5"
+ALL_MODELS=(T3T1)
+EXPECTED_VH_LEN=1024   # Safe 5 vendor header size (confirmed on the v2.12.4 official file)
+SIG_INNER=959          # signature offset inside the 1024-byte firmware header (0x3bf)
+
+EXIT_OK=0
+EXIT_FAIL=1
+EXIT_INVALID=2
+
+YELLOW='\033[1;33m'
+GREEN='\033[1;32m'
+RED='\033[1;31m'
+NC='\033[0m'
+
+rev_label() {
+  case "$1" in
+    T3T1) echo "Safe 5" ;;
+    *)    echo "unknown model" ;;
+  esac
+}
+
+# build-docker.sh names its snapshot image and container CONTAINER_NAME-<tag>-<Alpine arch>
+# (tag: dots kept, other characters "_"; arch x86_64 or aarch64 from uname -m). Track both
+# arches, since a missing name costs nothing at cleanup, then the environment image itself.
+track_build_env() {
+  local cn="$1" tag="${2//[^a-zA-Z0-9.]/_}" a
+  for a in x86_64 aarch64; do
+    ws_track_container "${cn}-${tag}-${a}"; ws_track_image "${cn}-${tag}-${a}"
+  done
+  ws_track_image "$cn"
+}
+
+usage() {
+  echo 'NAME
+       trezorsafe5_build.sh - verify Trezor Safe 5 (T3T1) firmware
+
+SYNOPSIS
+       trezorsafe5_build.sh --version VERSION [--type TYPE] [--binary PATH]
+                            [--arch ARCH]
+
+DESCRIPTION
+       The Safe 5 is Trezor model T3T1.
+
+       --version   Firmware version to verify, e.g. "2.12.5" (required)
+       --type      Firmware type. Accepted: standard|universal|multi  or
+                   bitcoin-only|btc-only|btconly  (default: standard)
+       --binary    Official firmware .bin, or a directory holding
+                   trezor-t3t1-VERSION[-bitcoinonly].bin. Its model is checked from the
+                   firmware header. Optional; downloaded if omitted.
+       --arch      Accepted for ABS compatibility; unused
+
+EXAMPLES
+       trezorsafe5_build.sh --version 2.13.0 --type btc-only
+       trezorsafe5_build.sh --version 2.13.0 --type universal'
+}
+
+# ---- Disclaimer -------------------------------------------------------------
+echo -e "${YELLOW}"
+echo "=============================================================================="
+echo "                               DISCLAIMER"
+echo "=============================================================================="
+echo "Please examine this script yourself prior to running it."
+echo "This script is provided as-is without warranty and may contain bugs or"
+echo "security vulnerabilities. Running this script will execute Docker containers,"
+echo "download source code, and perform deterministic builds that may consume"
+echo "significant system resources (CPU, memory, disk space)."
+echo "Use at your own risk and ensure you understand what the script does before"
+echo "execution."
+echo "=============================================================================="
+echo -e "${NC}"
+sleep 2
+echo
+
+# ---- Self-identification (first action after the disclaimer, before the library, any
+# container-runtime detection or network/build work; joins app version -> script bytes)
+SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1)" || true
+SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
+echo "Script:  $(basename "$SCRIPT_PATH") ${SCRIPT_VERSION}"
+echo "         sha256: ${SCRIPT_SHA256}"
+echo
+
+# ---- WalletScrutiny library (GitLab #1023), pinned by sha256 ------------------
+# Goes in each build script right after its self-hash line, before anything else.
+# Source: WS_LIB_FILE (offline, must match), else the cache, else GitLab by
+# commit. Nothing else. A wrong hash is rejected whichever source sent it.
+# No matching copy, or a different version inside: no verdict, no YAML, exit 2.
+# First, before anything can fail: no earlier verdict may survive this run. A run
+# that holds this folder's lock is still writing its own; that one stays, and the
+# library refuses this run when it takes the lock.
+WS_LIB_DIR0="$(dirname "$(readlink -f "$0")")"
+if command -v flock >/dev/null 2>&1; then
+  flock -n "$WS_LIB_DIR0/.comparison_results.lock" true 2>/dev/null && rm -f -- "$WS_LIB_DIR0/COMPARISON_RESULTS.yaml"
+else
+  WS_LIB_P="$(cat "$WS_LIB_DIR0/.comparison_results.lock.d/pid" 2>/dev/null || true)"
+  case "$WS_LIB_P" in ''|*[!0-9]*) WS_LIB_P="";; esac
+  { [ -n "$WS_LIB_P" ] && kill -0 "$WS_LIB_P" 2>/dev/null; } || rm -f -- "$WS_LIB_DIR0/COMPARISON_RESULTS.yaml"
+fi
+WS_LIB=ws-rb-core WS_LIB_VERSION=1.0.0
+WS_LIB_REV=3581020196b35eefa501a19ed0abb43e96f4db42 WS_LIB_SHA256=d321b7c6937bbfc4a42db273c3fb6ec02c58e930c7c2b962492b8966188a0fcf
+ws_lib_load() {
+  local c f u t=""
+  ws_lib_ok() { [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$WS_LIB_SHA256" ]; }
+  if [ -n "${WS_LIB_FILE:-}" ]; then
+    f="$WS_LIB_FILE"
+    ws_lib_ok "$f" || { echo "[FAIL] WS_LIB_FILE $f is not sha256 $WS_LIB_SHA256: no verdict" >&2; exit 2; }
+  else
+    # Cache in XDG_CACHE_HOME or HOME; with neither, or no way to create it, a
+    # temporary folder for this run only. Every copy is hash-checked either way.
+    c="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
+    if [ -n "$c" ] && mkdir -p "$c/ws-rb-lib" 2>/dev/null; then c="$c/ws-rb-lib"
+    else t="$(mktemp -d 2>/dev/null)" || { echo "[FAIL] no folder to fetch $WS_LIB into: no verdict" >&2; exit 2; }; c="$t"; fi
+    f="$c/$WS_LIB_SHA256.sh"
+    if ! ws_lib_ok "$f"; then
+      u="https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/$WS_LIB_REV/scripts/rb/lib/$WS_LIB-$WS_LIB_VERSION.sh"
+      curl -fsSL --max-time 60 -o "$f.$$" "$u" 2>/dev/null && ws_lib_ok "$f.$$" && mv -f "$f.$$" "$f"
+      rm -f "$f.$$"
+    fi
+  fi
+  ws_lib_ok "$f" || { [ -z "$t" ] || rm -rf -- "$t"; echo "[FAIL] $WS_LIB $WS_LIB_VERSION ($WS_LIB_SHA256) unavailable or altered: no verdict" >&2; exit 2; }
+  . "$f"
+  [ -z "$t" ] || rm -rf -- "$t"
+  [ "${WS_LIB_LOADED_VERSION:-}" = "$WS_LIB_VERSION" ] || { echo "[FAIL] $f holds ${WS_LIB_LOADED_VERSION:-no version}, not $WS_LIB_VERSION: no verdict" >&2; exit 2; }
+  echo "Library: $WS_LIB $WS_LIB_VERSION sha256: $WS_LIB_SHA256"
+}
+ws_lib_load
+
+# Names the rest of this script uses, kept so the verification steps below are unchanged.
+RUN_ID="$WS_RUN_ID"
+no_verdict()    { ws_no_verdict "$1"; }
+sha256_of()     { ws_sha256 "$1"; }
+write_results() { ws_write_yaml "$@"; }   # VERDICT NOTES [SHA256 ...]
+
+ws_refuse_root
+ws_install_traps
+ws_results_init        # one run per script folder; stale COMPARISON_RESULTS.yaml removed
+ws_engine
+export DOCKER="$WS_ENGINE"   # Trezor's build-docker.sh reads $DOCKER (default "docker")
+
+# ---- Argument parsing (unknown args warn and continue; never fatal) ---------
+while [[ "$#" -gt 0 ]]; do
+  case "$1" in
+    --binary)   BINARY_PATH="${2:-}";  shift 2 || shift ;;
+    --version)  version="${2:-}";      shift 2 || shift ;;
+    --arch)     ARCH="${2:-}";         shift 2 || shift ;;
+    --type)     firmwareType="${2:-}"; shift 2 || shift ;;
+    --revision) REVISION_ARG="${2:-}"; shift 2 || shift ;;
+    -h|--help)  usage; exit "$EXIT_OK" ;;
+    *)          echo -e "${YELLOW}[WARN] Ignoring unknown argument: $1${NC}"; shift ;;
+  esac
+done
+
+# ---- Validate version (strict: blocks shell metachars and path traversal) ---
+if [[ -z "$version" ]]; then
+  echo -e "${RED}Error: --version is required${NC}"; echo
+  usage
+  exit "$EXIT_INVALID"
+fi
+# Reject anything but digits and dots up front (blocks injection / path traversal).
+if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+  echo -e "${RED}Error: invalid --version '$version' (expected numeric like 2.12.5)${NC}"
+  exit "$EXIT_INVALID"
+fi
+# Upstream tags/downloads are 3-part. Accept X.Y.Z as-is; accept the 4-part Trezor metadata
+# form X.Y.Z.0 and trim the trailing .0. Reject any other shape, so a non-zero 4th component
+# is NOT silently built/compared as X.Y.Z while the report claims the 4-part version.
+if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  normalizedVersion="$version"
+elif [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.0$ ]]; then
+  normalizedVersion="${BASH_REMATCH[1]}"
+else
+  echo -e "${RED}Error: unsupported --version '$version' (expected X.Y.Z or X.Y.Z.0)${NC}"
+  exit "$EXIT_INVALID"
+fi
+
+# ---- Normalize --type (alias ABS keys btc-only/universal to internal names) -
+case "${firmwareType,,}" in
+  bitcoin-only|bitcoinonly|btc-only|btconly|btc) firmwareType="bitcoin-only" ;;
+  standard|universal|multi|normal)               firmwareType="standard" ;;
+  *)
+    echo -e "${RED}Error: invalid --type '$firmwareType' (use standard|universal or bitcoin-only|btc-only)${NC}"
+    exit "$EXIT_INVALID" ;;
+esac
+if [[ "$firmwareType" == "bitcoin-only" ]]; then editionSuffix="-bitcoinonly"; else editionSuffix=""; fi
+
+# ---- --revision (Safe 3 option; the Safe 5 has one model) ------------------
+revisionModel=""
+[[ -z "$REVISION_ARG" ]] || echo -e "${YELLOW}[WARN] Ignoring --revision '$REVISION_ARG': the Safe 5 has one model (T3T1)${NC}"
+
+
+# Read a firmware file's header: prints "<magicHex> <vhLen> <fwMagicHex> <hwModel>".
+read_header() {
+  local f="$1" m vh fm hw
+  m=$(head -c4 "$f" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  vh=$(od -An -tu4 -j4 -N4 "$f" 2>/dev/null | tr -d '[:space:]')
+  fm=""; hw=""
+  if [[ "$vh" =~ ^[0-9]+$ ]]; then
+    fm=$(od -An -tx1 -j"$vh" -N4 "$f" 2>/dev/null | tr -d ' \n')
+    hw=$(dd if="$f" bs=1 skip=$(( vh + 24 )) count=4 2>/dev/null | tr -cd 'A-Z0-9')
+  fi
+  echo "${m:-none} ${vh:-none} ${fm:-none} ${hw:-none}"
+}
+
+# ---- Select revision(s) and official files ----------------------------------
+# MODELS: revisions to verify. OFFICIAL_SRC[model]: provided file (empty -> download).
+declare -A OFFICIAL_SRC=()
+MODELS=()
+if [[ -n "$BINARY_PATH" ]]; then
+  [[ "$BINARY_PATH" != /* ]] && BINARY_PATH="$PWD/$BINARY_PATH"
+  if [[ -d "$BINARY_PATH" ]]; then
+    # The build server passes a directory when an asset has several files. Take the file for
+    # exactly this --version and --type for each candidate revision.
+    binDir="${BINARY_PATH%/}"
+    if [[ -n "$revisionModel" ]]; then candidates=("$revisionModel"); else candidates=("${ALL_MODELS[@]}"); fi
+    for m in "${candidates[@]}"; do
+      f="${binDir}/trezor-${m,,}-${normalizedVersion}${editionSuffix}.bin"
+      if [[ -f "$f" ]]; then
+        MODELS+=("$m"); OFFICIAL_SRC[$m]="$f"
+        echo "Selected from --binary directory: $f"
+      elif [[ -n "$revisionModel" ]]; then
+        echo -e "${RED}Error: ${f##*/} not found in directory: $binDir${NC}"
+        exit "$EXIT_INVALID"
+      fi
+    done
+    if [[ ${#MODELS[@]} -eq 0 ]]; then
+      echo -e "${RED}Error: no trezor-t2b1/t3b1-${normalizedVersion}${editionSuffix}.bin in directory: $binDir${NC}"
+      exit "$EXIT_INVALID"
+    fi
+  elif [[ -f "$BINARY_PATH" ]]; then
+    # The file says which revision it is: hw_model sits 24 bytes into the firmware header.
+    read -r _ _ _ fileModel <<< "$(read_header "$BINARY_PATH")"
+    if [[ " ${ALL_MODELS[*]} " != *" ${fileModel} "* ]]; then
+      echo -e "${RED}Error: --binary is not ${PRODUCT} firmware (hw_model '${fileModel}', expected ${ALL_MODELS[*]})${NC}"
+      exit "$EXIT_INVALID"
+    fi
+    if [[ -n "$revisionModel" && "$revisionModel" != "$fileModel" ]]; then
+      echo -e "${RED}Error: --revision ${revisionModel} but --binary is ${fileModel} firmware${NC}"
+      exit "$EXIT_INVALID"
+    fi
+    MODELS=("$fileModel"); OFFICIAL_SRC[$fileModel]="$BINARY_PATH"
+    echo "Revision from --binary firmware header: ${fileModel} ($(rev_label "$fileModel"))"
+  else
+    echo -e "${RED}Error: --binary file not found: $BINARY_PATH${NC}"
+    exit "$EXIT_INVALID"
+  fi
+else
+  if [[ -n "$revisionModel" ]]; then MODELS=("$revisionModel"); else MODELS=("${ALL_MODELS[@]}"); fi
+fi
+
+# Model tag for resource names.
+revTag="${MODELS[0],,}"
+
+# ---- Host tools ------------------------------------------------------------------
+# Trezor's own build-docker.sh needs a host git checkout and host wget/sha256sum (it
+# fetches and checks the Alpine tarball itself), so these are required on the host in
+# addition to docker/podman. Fail early and clearly instead of part-way through.
+missingTools=()
+for tool in git wget sha256sum od dd awk openssl; do
+  command -v "$tool" &>/dev/null || missingTools+=("$tool")
+done
+if [[ ${#missingTools[@]} -gt 0 ]]; then
+  no_verdict "missing host tools: ${missingTools[*]}"
+fi
+
+# Per-run workspace in the caller's directory: version + type + revision(s) + epoch-PID, created
+# with an exclusive mkdir. Never reused, renamed or deleted, so concurrent runs (same or other
+# users, e.g. ABS) cannot touch each other's files.
+ws_workspace "$APP_ID" "$version" "${firmwareType}_${revTag}"
+workDir="$WS_WORKDIR"
+# A setgid caller folder (ABS: a shared group) passes its group to everything below. Rootless
+# podman has no mapping for that group, so build-docker.sh's final `chown -R` inside the
+# container fails with "Operation not permitted" after a good build (Safe 5 2.13.2 on ABS).
+# Give the workspace our own group and drop setgid before anything is created in it.
+chgrp "$(id -g)" "$workDir" && chmod g-s "$workDir" \
+  || no_verdict "could not give the workspace this user's own group (setgid caller folder)"
+
+echo
+echo "Verifying ${PRODUCT} firmware v$version ($firmwareType)"
+for m in "${MODELS[@]}"; do echo "  model: ${m} ($(rev_label "$m"))"; done
+echo "Work dir: $workDir"
+echo
+
+prepare() {
+  cd "$workDir"
+
+  echo "Cloning Trezor firmware repository..."
+  if ! git clone "$repo" trezor-firmware; then
+    no_verdict "failed to clone ${repo}"
+  fi
+
+  cd trezor-firmware
+  echo "Checking out core/v${normalizedVersion}..."
+  if ! git checkout "core/v${normalizedVersion}"; then
+    echo -e "${RED}Error: git tag core/v${normalizedVersion} not found (not a released version).${NC}"
+    exit "$EXIT_INVALID"
+  fi
+  commit=$(git rev-parse "HEAD")
+  tagType=$(git cat-file -t "core/v${normalizedVersion}" 2>/dev/null || echo "unknown")
+  case "$tagType" in
+    tag)    tagType="annotated" ;;
+    commit) tagType="lightweight" ;;
+  esac
+  echo -e "${GREEN}Repository prepared at commit: $commit${NC}"
+}
+
+SIG_NOTE=""
+FW_SNAPSHOT=""
+declare -A OFFICIAL_HASH=() ZEROED_HASH=() BUILT_HASH=() FINGERPRINT=() SEEK=() MATCH=()
+
+download_official() {
+  cd "$workDir"
+  local m url
+  for m in "${MODELS[@]}"; do
+    if [[ -n "${OFFICIAL_SRC[$m]:-}" ]]; then
+      echo "Using provided official binary for ${m}: ${OFFICIAL_SRC[$m]}"
+      cp "${OFFICIAL_SRC[$m]}" "official_${m}.bin"
+    else
+      url="https://data.trezor.io/firmware/${m,,}/trezor-${m,,}-${normalizedVersion}${editionSuffix}.bin"
+      echo "Downloading official ${m} firmware..."
+      if ! wget -q -O "official_${m}.bin" "$url"; then
+        no_verdict "failed to download official firmware: $url"
+      fi
+    fi
+    OFFICIAL_HASH[$m]=$(sha256sum "official_${m}.bin" | awk '{print $1}')
+    echo -e "${GREEN}Official ${m} firmware hash: ${OFFICIAL_HASH[$m]}${NC}"
+  done
+}
+
+build_firmware() {
+  cd "$workDir/trezor-firmware"
+
+  # Note: builds each model's default board pinned in this tag's model.toml
+  # (as of core/v2.13.0); no HW_REVISION override is passed, matching
+  # upstream's own default production build.
+
+  # Per-run image/container name (revision, edition, version, run id). build-docker.sh names
+  # its snapshot image and container CONTAINER_NAME-<tag>-<alpine arch>, so the run id keeps
+  # parallel runs apart and lets cleanup remove exactly this run's images.
+  local modelsCsv m buildArgs step2Log rc built alpineArch
+  local edition="standard"
+  skipFlag="--skip-bitcoinonly"
+  if [[ "$firmwareType" == "bitcoin-only" ]]; then edition="bitcoinonly"; skipFlag="--skip-normal"; fi
+  export CONTAINER_NAME="trezor-firmware-env-${revTag}-${edition}-${normalizedVersion}-${RUN_ID}.nix"
+  local tagRef="core/v${normalizedVersion}"
+  modelsCsv=$(IFS=,; echo "${MODELS[*]}")
+  # Removed at exit by the library: snapshot container, then (after the ownership hand-back,
+  # which uses the environment image) the snapshot and environment images.
+  track_build_env "$CONTAINER_NAME" "$tagRef"
+  WS_CHOWN_IMAGE="$CONTAINER_NAME"
+  case "$(uname -m)" in aarch64|arm64) alpineArch=aarch64 ;; *) alpineArch=x86_64 ;; esac
+  FW_SNAPSHOT="${CONTAINER_NAME}-${tagRef//[^a-zA-Z0-9.]/_}-${alpineArch}"   # as build-docker.sh L204
+
+  # Only the firmware target, as upstream CI does (.github/workflows/common.yml:
+  # --targets 'firmware'). T3T1 has no secmon (no `secmon` key in model.toml); the default list
+  # fails on it since core/v2.12.2 (trezor-firmware#7775).
+  # build-docker.sh bind-mounts build/core-<MODEL>{,-bitcoinonly} without creating them;
+  # Docker creates bind sources implicitly, rootless podman refuses, so create them first.
+  for m in "${MODELS[@]}"; do mkdir -p "build/core-${m}" "build/core-${m}-bitcoinonly"; done
+  buildArgs=(--models "$modelsCsv" --targets firmware "$skipFlag")
+
+  # Step 1, environment only (upstream --init-only): Alpine tarball, Nix image, source clone,
+  # submodules, uv and cargo dependencies. Downloads only, so a failure is not a verdict.
+  echo "Preparing the build environment (downloads only)..."
+  if ! ./build-docker.sh "${buildArgs[@]}" --init-only "$tagRef"; then
+    no_verdict "build-docker.sh --init-only failed (environment or dependency download)"
+  fi
+
+  # Step 2, the build itself (upstream --no-init) in the snapshot from step 1. Before the
+  # build, build-docker.sh refreshes the snapshot (git fetch, submodules, uv sync, cargo fetch),
+  # which uses the network; the build starts at its ">>> DOCKER RUN core" line. The build
+  # still uses the network after that line (cargo updates the crates.io index for each xtask
+  # target). So ftbfs needs a clear source build error (compiler or linker) in the output after
+  # that line; every other failure is no verdict: before the line, a container runtime exit,
+  # a network, disk or memory failure, a failure after every firmware.bin was written (the
+  # final chown), or a failure that names no build error at all.
+  echo "Building ${firmwareType} firmware for ${modelsCsv}..."
+  step2Log="$workDir/build-step2.log"
+  local st buildOut srcErr
+  ./build-docker.sh "${buildArgs[@]}" --no-init "$tagRef" 2>&1 | tee "$step2Log"
+  st=("${PIPESTATUS[@]}"); rc="${st[0]}"
+  [[ "${st[1]}" == 0 ]] || no_verdict "could not write the build log ${step2Log} (tee exit ${st[1]})"
+  built=1
+  for m in "${MODELS[@]}"; do [[ -s "build/core-${m}${editionSuffix}/firmware/firmware.bin" ]] || built=0; done
+  if [[ "$rc" != 0 || "$built" != 1 ]]; then
+    echo -e "${RED}Build failed (exit ${rc}, every firmware.bin written: ${built})!${NC}"
+    if ! grep -q '^>>> DOCKER RUN core' "$step2Log"; then
+      no_verdict "build-docker.sh --no-init failed while refreshing the environment (network or dependency download), before the build started"
+    fi
+    # The container runtime's and shell's own exit codes: 125 the container did not start,
+    # 126 a command could not be executed, 127 a command was not found, 128+n a signal (137
+    # SIGKILL, often out of memory; 143 SIGTERM). None says anything about the source.
+    case "$rc" in
+      125) no_verdict "the build container did not start (exit 125 from the container runtime)" ;;
+      126) no_verdict "a build command could not be executed (exit 126)" ;;
+      127) no_verdict "a build command was not found (exit 127)" ;;
+    esac
+    if (( rc > 128 )); then no_verdict "the build was killed (exit ${rc}: signal $(( rc - 128 )))"; fi
+    buildOut=$(awk '/^>>> DOCKER RUN core/ { out = ""; started = 1 } started { out = out $0 "\n" } END { printf "%s", out }' "$step2Log")
+    # A network failure (DNS, connection, download), a full disk or a killed compiler or shell
+    # says nothing about the source either, even when cargo then reports "could not compile".
+    # So does a tool cargo could not run (could not execute process ... os error 2).
+    local infraRe='Could not resolve|Temporary failure in name resolution|Name or service not known|failed to lookup address|dns error|Network is unreachable|Connection (refused|reset|timed out)|Operation timed out|failed to (download|get|fetch|update)|spurious network error|error sending request|unable to access|SSL connect error|No space left on device|Disk quota exceeded|Cannot allocate memory|signal: 9, SIGKILL|(^|[[:space:]])Killed([[:space:]]|$)|command not found|Permission denied|could not execute process|\(os error [0-9]+\)'
+    if grep -qE "$infraRe" <<< "$buildOut"; then
+      no_verdict "the build failed on the network, disk, memory or environment, not on the source: $(grep -m1 -E "$infraRe" <<< "$buildOut" | cut -c1-160)"
+    fi
+    if [[ "$built" == 1 ]]; then
+      no_verdict "build-docker.sh failed after it had written every firmware.bin (a post-build step such as its chown), so this is no build failure"
+    fi
+    # Clear source build errors are concrete diagnostics only: rustc with an error code
+    # (error[E0425]) or an "error:" followed by its " --> file.rs:L:C" location, a C or
+    # assembler diagnostic (file.c:12:5: error:), and the linker's own findings (undefined
+    # reference, multiple definition, a memory region overflow). Summaries such as cargo's
+    # "could not compile" or collect2's "ld returned 1 exit status" name no cause, so they
+    # are not enough on their own.
+    local srcRe='error\[E[0-9]{4}\]|\.(c|h|cc|cpp|s|S):[0-9]+(:[0-9]+)?: (fatal )?error:|undefined reference to|multiple definition of|region `?[A-Za-z0-9_]+'"'"'? overflowed by'
+    srcErr=$(awk '/^error: / && !/^error: could not compile/ { e = $0; next }
+                  e != "" && /^[[:space:]]*--> [^[:space:]]+\.rs:[0-9]+:[0-9]+/ { print e; exit }
+                  { e = "" }' <<< "$buildOut")
+    [[ -n "$srcErr" ]] || srcErr=$(grep -m1 -E "$srcRe" <<< "$buildOut" || true)
+    srcErr=$(cut -c1-160 <<< "$srcErr")
+    if [[ -z "$srcErr" ]]; then
+      no_verdict "the build ended (exit ${rc}, every firmware.bin written: ${built}) without a clear source build error after >>> DOCKER RUN core"
+    fi
+    echo -e "${RED}Source build error: ${srcErr}${NC}"
+    write_results "ftbfs" "${PRODUCT} v${version} (${firmwareType}, ${modelsCsv}): the firmware source failed to build: ${srcErr}" "${OFFICIAL_HASH[@]}"
+    exit "$EXIT_FAIL"
+  fi
+  echo -e "${GREEN}Firmware built successfully${NC}"
+
+  # Fingerprint Trezor's tooling printed for each build (build/<commit>.fingerprints). Match
+  # the edition's own artifact header ("# core-<MODEL>[-bitcoinonly]/firmware/...") and take the
+  # line right after it, never a label. The value must be 64 hex characters.
+  local fpFile="build/${commit}.fingerprints" fpHeader fp
+  for m in "${MODELS[@]}"; do
+    fpHeader="# core-${m}${editionSuffix}/firmware/"
+    fp=$(awk -v h="$fpHeader" 'found { sub(/^[^:]*:/, ""); gsub(/[[:space:]]/, ""); print; exit }
+                               index($0, h) == 1 { found = 1 }' "$fpFile" 2>/dev/null || true)
+    if [[ ! "$fp" =~ ^[0-9a-f]{64}$ ]]; then
+      echo -e "${YELLOW}[WARN] Could not read the ${m} fingerprint from ${fpFile}; reporting N/A.${NC}"
+      fp="N/A"
+    fi
+    FINGERPRINT[$m]="$fp"
+  done
+}
+
+# ---- Signatures (C13) -----------------------------------------------------------
+# Only the signature fields are set aside in the comparison, so check those against Trezor's
+# production keys from the tagged source (python/src/trezorlib/firmware/models.py), with
+# trezorlib from the same tag, inside this run's build environment, with no network:
+# the official firmware (vendor header signed by the bootloader keys, firmware header by the
+# vendor header's keys, code hashes) and the committed signed bootloader the firmware embeds
+# (boardloader keys). This is the authenticity check of upstream's own
+# core/tools/trezor_core_tools/verify_signed_firmware.py. A failure gives no verdict.
+verify_signatures() {
+  cd "$workDir"
+  local m files=() out rc
+  for m in "${MODELS[@]}"; do
+    files+=("official_${m}.bin")
+    [[ -f "trezor-firmware/core/embed/models/${m}/bootloaders/bootloader_${m}.bin" ]] \
+      && files+=("trezor-firmware/core/embed/models/${m}/bootloaders/bootloader_${m}.bin")
+  done
+  cat > ws-verify-signatures.py <<'PY'
+import sys
+from trezorlib._internal import firmware_headers as fh
+for p in sys.argv[1:]:
+    img = fh.parse_image(open("/w/" + p, "rb").read(), strict=True)
+    if not img.signature_present():
+        sys.exit(f"{p}: no signature present")
+    img.verify()  # production keys; raises on a bad signature or bad code hashes
+    print(f"{p}: {type(img).__name__} signature GENUINE (production keys)")
+PY
+  echo "Checking Trezor's signatures with production keys from core/v${normalizedVersion}..."
+  rc=0
+  out=$(ws_ctr run --rm --network=none -v "$workDir:/w:ro" "$FW_SNAPSHOT" \
+    /nix/var/nix/profiles/default/bin/nix-shell --run \
+    "cd /reproducible-build/trezor-firmware && uv run --offline python /w/ws-verify-signatures.py ${files[*]}" 2>&1) || rc=$?
+  printf '%s\n' "$out" | tail -n 20
+  if [[ "$rc" != 0 ]] || [[ "$(grep -c 'signature GENUINE' <<< "$out")" != "${#files[@]}" ]]; then
+    no_verdict "Trezor signature check failed (exit ${rc}): $(printf '%s\n' "$out" | tail -n 1 | cut -c1-200)"
+  fi
+  SIG_NOTE="signatures of the official firmware and the committed bootloader verified with production keys from core/v${normalizedVersion}"
+  echo -e "${GREEN}${SIG_NOTE}${NC}"
+}
+
+compare_firmware() {
+  cd "$workDir"
+  local m magicHex vhLen fwMagicHex hwModel seekSize
+  verdict="reproducible"
+  for m in "${MODELS[@]}"; do
+    BUILT_HASH[$m]=$(sha256sum "trezor-firmware/build/core-${m}${editionSuffix}/firmware/firmware.bin" | awk '{print $1}')
+
+    # Fail closed on header shape: "TRZV" (0x54525a56), a 1024-byte vendor header (bytes 4-7,
+    # uint32 LE), "TRZF" (0x54525a46) right after it, and hw_model (firmware header +24)
+    # equal to this revision. The 65-byte signature (sigmask 1B + signature 64B) sits 959
+    # bytes into the firmware header -> offset 1024 + 959 = 1983.
+    read -r magicHex vhLen fwMagicHex hwModel <<< "$(read_header "official_${m}.bin")"
+    if [[ "$magicHex" != "54525a56" || "$vhLen" != "$EXPECTED_VH_LEN" || "$fwMagicHex" != "54525a46" || "$hwModel" != "$m" ]]; then
+      no_verdict "unexpected official ${m} firmware header (magic=0x${magicHex}, vendor header=${vhLen}B, firmware magic=0x${fwMagicHex}, hw_model=${hwModel}); expected TRZV / ${EXPECTED_VH_LEN}B / TRZF / ${m} - refusing to guess the signature offset"
+    fi
+    seekSize=$(( vhLen + SIG_INNER ))   # 1024 + 959 = 1983
+    SEEK[$m]="$seekSize"
+
+    cp "official_${m}.bin" "official_${m}.zeroed"
+    dd if=/dev/zero of="official_${m}.zeroed" bs=1 seek="$seekSize" count=65 conv=notrunc 2>/dev/null
+    ZEROED_HASH[$m]=$(sha256sum "official_${m}.zeroed" | awk '{print $1}')
+
+    echo
+    echo "============================================================"
+    echo "Revision:            ${m} ($(rev_label "$m"))"
+    echo "Vendor header:       ${vhLen} bytes  (signature zeroed at offset ${seekSize}, 65 bytes)"
+    echo "Official (signed):   ${OFFICIAL_HASH[$m]}"
+    echo "Official (zeroed):   ${ZEROED_HASH[$m]}"
+    echo "Built (unsigned):    ${BUILT_HASH[$m]}"
+    echo "============================================================"
+    if [[ "${BUILT_HASH[$m]}" == "${ZEROED_HASH[$m]}" ]]; then
+      echo -e "${GREEN}REPRODUCIBLE: ${m} firmware matches${NC}"
+      MATCH[$m]=1
+    else
+      echo -e "${RED}NOT REPRODUCIBLE: ${m} firmware differs${NC}"
+      MATCH[$m]=0
+      verdict="not_reproducible"
+      # Full byte diff in the workspace; the results block shows at most 5 lines of it.
+      cmp -l "official_${m}.zeroed" "trezor-firmware/build/core-${m}${editionSuffix}/firmware/firmware.bin" \
+        > "diff_${m}.txt" 2>&1 || true
+    fi
+  done
+}
+
+# ---- Bootloader -------------------------------------------------------------
+# The firmware build does not compile the bootloader: it embeds the committed, signed
+# bootloader_<MODEL>.bin. Rebuild that bootloader from its own release tag (core/bl<VERSION>)
+# with that tag's build-docker.sh, so the bootloader the firmware installs is checked too.
+# Signing adds two things a local build cannot have: the 65-byte signature (sigmask 0x3BF +
+# signature 0x3C0) and the code hash at 0x20 (docs/core/misc/boot.md). The signature is zeroed on
+# both sides; the committed code hash must equal the model's hash of OUR built code (T3T1: SHA-256
+# per upstream models.py), so it is recomputed rather than ignored.
+declare -A BL_CODE_HASH_ALG=([T2B1]=blake2s256 [T3B1]=sha256 [T3T1]=sha256)
+declare -A BL_VER=() BL_TAG=() BL_COMMIT=() BL_SIGNED_HASH=() BL_BUILT_HASH=() BL_HASHALG=() BL_MATCH=() BL_NOTE=()
+
+check_bootloader() {
+  local m="$1" committed="$2" built="$3" size codelen want got alg
+  BL_SIGNED_HASH[$m]=$(sha256_of "$committed")
+  BL_BUILT_HASH[$m]=$(sha256_of "$built")
+  BL_MATCH[$m]=0
+  if [[ ! -f "$built" ]]; then BL_NOTE[$m]="no built bootloader"; return 0; fi
+  size=$(wc -c < "$committed")
+  codelen=$(od -An -tu4 -j12 -N4 "$committed" | tr -d '[:space:]')
+  # One code chunk only (header 1 KiB + code <= 127 KiB); otherwise more hash slots are used.
+  if [[ "$size" != "$(wc -c < "$built")" || $(( 1024 + codelen )) -ne "$size" || "$codelen" -gt 130048 ]]; then
+    BL_NOTE[$m]="size/codelen mismatch (committed ${size} B, codelen ${codelen}, built $(wc -c < "$built") B)"
+    return 0
+  fi
+  cp "$committed" "bl_${m}.committed.cmp"; cp "$built" "bl_${m}.built.cmp"
+  for f in "bl_${m}.committed.cmp" "bl_${m}.built.cmp"; do
+    dd if=/dev/zero of="$f" bs=1 seek=959 count=65 conv=notrunc 2>/dev/null   # sigmask + signature
+    dd if=/dev/zero of="$f" bs=1 seek=32 count=32 conv=notrunc 2>/dev/null    # code hash (checked below)
+  done
+  if ! cmp -s "bl_${m}.committed.cmp" "bl_${m}.built.cmp"; then
+    cmp -l "bl_${m}.committed.cmp" "bl_${m}.built.cmp" > "diff_bootloader_${m}.txt" 2>&1 || true
+    BL_NOTE[$m]="$(wc -l < "diff_bootloader_${m}.txt") bytes differ outside the signature and code hash"
+    return 0
+  fi
+  want=$(od -An -tx1 -j32 -N32 "$committed" | tr -d ' \n')
+  # Each model's code-hash function, as upstream defines it (python/src/trezorlib/firmware/
+  # models.py, *_HASH_PARAMS at core/bl2.1.16): T2B1 BLAKE2s; T3B1 and T3T1 SHA-256.
+  alg="${BL_CODE_HASH_ALG[$m]:-}"
+  if [[ -z "$alg" ]]; then BL_NOTE[$m]="no known code-hash function for model ${m}"; return 0; fi
+  got=$(tail -c +1025 "$built" | openssl dgst "-${alg}" -r | cut -c1-64)
+  if [[ "$got" == "$want" ]]; then BL_HASHALG[$m]="$alg"; BL_MATCH[$m]=1; BL_NOTE[$m]="match"; return 0; fi
+  BL_NOTE[$m]="code hash at 0x20 (${want}) is not the ${alg} of the built code (${got})"
+}
+
+build_bootloaders() {
+  cd "$workDir"
+  local m committed magic hdr v tag dir cn
+  local -A cloned=()
+  for m in "${MODELS[@]}"; do
+    committed="trezor-firmware/core/embed/models/${m}/bootloaders/bootloader_${m}.bin"
+    if [[ ! -f "$committed" ]]; then
+      BL_MATCH[$m]=0; BL_NOTE[$m]="no committed bootloader_${m}.bin at core/v${normalizedVersion}"; continue
+    fi
+    magic=$(head -c4 "$committed"); hdr=$(od -An -tu4 -j4 -N4 "$committed" | tr -d '[:space:]')
+    v=$(od -An -tu1 -j16 -N3 "$committed" | awk '{print $1"."$2"."$3}')
+    if [[ "$magic" != "TRZB" || "$hdr" != "1024" ]]; then
+      BL_MATCH[$m]=0; BL_NOTE[$m]="unexpected bootloader header (magic ${magic}, ${hdr} B)"; continue
+    fi
+    BL_VER[$m]="$v"; tag="core/bl${v}"; BL_TAG[$m]="$tag"
+    if ! git -C trezor-firmware rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+      BL_MATCH[$m]=0; BL_NOTE[$m]="no release tag ${tag} for bootloader ${v}"; continue
+    fi
+    BL_COMMIT[$m]=$(git -C trezor-firmware rev-parse "${tag}^{commit}")
+    dir="bl-${v}"
+    if [[ -z "${cloned[$v]:-}" ]]; then
+      echo "Building bootloader ${v} from ${tag} (${BL_COMMIT[$m]})..."
+      git clone -q --depth 1 --branch "$tag" "$repo" "$dir" || no_verdict "failed to clone ${tag}"
+      cn="trezor-bl-env-${v//./_}-${RUN_ID}.nix"
+      track_build_env "$cn" "$tag"
+      local blModels; blModels=$(IFS=,; echo "${MODELS[*]}")
+      ( cd "$dir" && for x in "${MODELS[@]}"; do mkdir -p "build/core-${x}" "build/core-${x}-bitcoinonly"; done \
+        && CONTAINER_NAME="$cn" ./build-docker.sh --models "$blModels" --targets bootloader --skip-bitcoinonly "$tag" ) \
+        || no_verdict "bootloader build at ${tag} failed (this tag's build-docker.sh has no download-only step, so network and source failures cannot be told apart; check the log)"
+      cloned[$v]=1
+    fi
+    check_bootloader "$m" "$committed" "${dir}/build/core-${m}/bootloader/bootloader.bin"
+    if [[ "${BL_MATCH[$m]}" == "1" ]]; then
+      echo -e "${GREEN}Bootloader ${v} (${m}) matches (code hash: ${BL_HASHALG[$m]})${NC}"
+    else
+      echo -e "${RED}Bootloader ${v} (${m}) does not match: ${BL_NOTE[$m]}${NC}"
+    fi
+  done
+  # A revision is reproducible only if its firmware AND its bootloader match.
+  for m in "${MODELS[@]}"; do
+    [[ "${BL_MATCH[$m]:-0}" == "1" ]] || verdict="not_reproducible"
+  done
+}
+
+# ---- Main -------------------------------------------------------------------
+echo "Starting ${PRODUCT} verification..."
+echo "This may take 45-60 minutes (firmware, then its bootloader)."
+echo
+
+prepare
+download_official
+build_firmware
+verify_signatures
+compare_firmware
+build_bootloaders
+
+
+print_hash_legend() {
+  echo
+  echo "----- What these hashes mean -----"
+  echo "Safe 5 = Trezor model T3T1."
+  echo "appHash       SHA-256 of the official firmware exactly as downloaded"
+  echo "              from data.trezor.io (signed). THIS is the official hash to publish"
+  echo "              for that file."
+  echo "zeroedHash    (after End) The official firmware with its 65-byte firmware-header"
+  echo "              signature (offset 1983) set to zero. Comparison only; never publish."
+  echo "builtHash     (in Diff) SHA-256 of the firmware built from core/v${normalizedVersion}."
+  echo "fingerprint   (after End) Trezor's firmware fingerprint of the build (header with"
+  echo "              signatures cleared), the value a Trezor shows during a firmware update."
+  echo
+  echo "MATCH means builtHash == zeroedHash. Trezor's signatures on the official firmware and"
+  echo "              the committed bootloader were checked separately with production keys."
+  echo "bootloader    (in Diff) SHA-256 of the bootloader built from its core/bl tag, before"
+  echo "              signing. The signed committed file's hash is after End; never publish it."
+  echo "----------------------------------"
+}
+
+# One results block per revision: each revision is a separate official file. The library
+# prints the fields; the Diff section below is this script's.
+diff_section() {
+  local m="$1" flag blflag n lines=()
+  if [[ "${MATCH[$m]}" == "1" ]]; then flag="1 (MATCHES)"; else flag="0 (DOESN'T MATCH)"; fi
+  if [[ "${BL_MATCH[$m]:-0}" == "1" ]]; then blflag="1 (MATCHES)"; else blflag="0 (DOESN'T MATCH)"; fi
+  echo "BUILDS MATCH BINARIES"
+  echo "trezor-${m,,}-${normalizedVersion}${editionSuffix}.bin - ${m}-${firmwareType} - ${BUILT_HASH[$m]} - ${flag}"
+  echo "bootloader_${m}.bin ${BL_VER[$m]:-?} - ${m} - ${BL_BUILT_HASH[$m]:-N/A} - ${blflag}"
+  if [[ -s "$workDir/diff_${m}.txt" ]]; then
+    n=$(wc -l < "$workDir/diff_${m}.txt")
+    mapfile -t -n 5 lines < "$workDir/diff_${m}.txt"
+    echo "First differing bytes (offset zeroed-official built), ${n} lines in total:"
+    printf '%s\n' "${lines[@]}"
+    echo "Full diff: $workDir/diff_${m}.txt"
+  fi
+  echo
+  echo "Revision, tag (and its signature):"
+  echo "Tag type: ${tagType} (core/v${normalizedVersion} -> ${commit})"
+  echo "[INFO] Tag signature not verified by this script."
+}
+
+print_results_block() {
+  local m="$1" v="not_reproducible"
+  [[ "${MATCH[$m]}" == "1" && "${BL_MATCH[$m]:-0}" == "1" ]] && v="reproducible"
+  ws_results_block "$APP_ID" N/A "$normalizedVersion" N/A "$v" "${OFFICIAL_HASH[$m]}" "$commit" "$(diff_section "$m")"
+}
+
+print_hash_legend
+for m in "${MODELS[@]}"; do
+  echo
+  echo "### ${m} ($(rev_label "$m"))"
+  print_results_block "$m"
+  echo "type:           ${firmwareType}"
+  echo "revision:       ${m} ($(rev_label "$m"))"
+  echo "zeroedHash:     ${ZEROED_HASH[$m]}  (signature zeroed at offset ${SEEK[$m]}; never publish)"
+  echo "fingerprint:    ${FINGERPRINT[$m]}  (Trezor firmware fingerprint of the build)"
+  echo "bootloader:     ${BL_VER[$m]:-?} from ${BL_TAG[$m]:-?} (commit ${BL_COMMIT[$m]:-?}): ${BL_NOTE[$m]:-not checked}"
+  echo "bootloaderSigned: ${BL_SIGNED_HASH[$m]:-N/A}  (committed signed file; never publish)"
+  [[ -n "${BL_HASHALG[$m]:-}" ]] && echo "bootloaderCodeHash: committed 0x20 field = ${BL_HASHALG[$m]} of the built code"
+  if [[ -s "$workDir/diff_bootloader_${m}.txt" ]]; then
+    echo "bootloaderDiff: $workDir/diff_bootloader_${m}.txt (first lines below)"
+    mapfile -t -n 5 bl_lines < "$workDir/diff_bootloader_${m}.txt"; printf '  %s\n' "${bl_lines[@]}"
+  fi
+done
+echo
+echo "Bootloader note: this script built the firmware from core/v${normalizedVersion} and the"
+echo "bootloader it embeds from that bootloader's own release tag, then filled in the gaps that"
+echo "only Trezor's signing can create (signature zeroed; code hash recomputed from our build)."
+echo "A reproducible verdict means both the firmware and the bootloader matched."
+echo
+echo "Overall verdict (all revisions): ${verdict}"
+echo
+
+summary=""
+for m in "${MODELS[@]}"; do
+  if [[ "${MATCH[$m]}" == "1" ]]; then r="firmware match"; else r="firmware built ${BUILT_HASH[$m]} != zeroed ${ZEROED_HASH[$m]}"; fi
+  r="${r}, bootloader ${BL_VER[$m]:-?} (${BL_TAG[$m]:-?}): ${BL_NOTE[$m]:-not checked}"
+  summary="${summary}${m}: ${r}; "
+done
+
+if [[ "$verdict" == "reproducible" ]]; then
+  write_results "reproducible" "${PRODUCT} v${version} (${firmwareType}; ${MODELS[*]}) reproducible from the tagged repository via build-docker.sh at core/v${normalizedVersion} (commit ${commit}); ${summary}official firmware-header signature (offset 1983, 65B) zeroed before SHA-256 comparison; ${SIG_NOTE}." "${OFFICIAL_HASH[@]}"
+  echo
+  echo "${PRODUCT} verification finished!"
+  exit "$EXIT_OK"
+else
+  write_results "not_reproducible" "${PRODUCT} v${version} (${firmwareType}; ${MODELS[*]}) not reproducible (firmware and bootloader must both match): ${summary}firmware signature zeroed at offset 1983, 65B; ${SIG_NOTE}." "${OFFICIAL_HASH[@]}"
+  echo
+  echo "${PRODUCT} verification finished!"
+  exit "$EXIT_FAIL"
+fi
