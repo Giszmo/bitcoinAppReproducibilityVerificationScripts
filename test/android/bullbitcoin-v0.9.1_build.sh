@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# bullbitcoin-v0.9.0_build.sh - Bull Bitcoin (com.bullbitcoin.mobile) Android reproducible build verification
-# Version:          v0.9.0
+# bullbitcoin-v0.9.1_build.sh - Bull Bitcoin (com.bullbitcoin.mobile) Android reproducible build verification
+# Version:          v0.9.1
 # Last modified by: Claude Opus 5.6 for Danny Garcia
-# Last modified on: 2026-12-23
+# Last modified on: 2026-12-24
 # Organization:     WalletScrutiny.com
 # App ID:           com.bullbitcoin.mobile
 # Project:          https://github.com/SatoshiPortal/bullbitcoin-mobile
@@ -19,8 +19,8 @@
 # Changelog: script-notes/android/com.bullbitcoin.mobile/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
 
-SCRIPT_NAME="bullbitcoin-v0.9.0_build.sh"
-SCRIPT_VERSION="v0.9.0"
+SCRIPT_NAME="bullbitcoin-v0.9.1_build.sh"
+SCRIPT_VERSION="v0.9.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -98,16 +98,14 @@ BUNDLETOOL_VERSION="1.18.1"
 BUNDLETOOL_URL="https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
 BUNDLETOOL_SHA256="675786493983787ffa11550bdb7c0715679a44e1643f3ff980a529e9c822595c"
 # ws-buildlock runs inside the build container, where upstream's image keeps the download folders.
-# 0.4.0 lists Gradle files only. For a version that lists Dart and Rust: change the pin, add its flags
-# to BUILDLOCK_ARGS (e.g. with $PUB_DIR and $CARGO_DIR) and set BUILDLOCK_GAP="".
-BUILDLOCK_VERSION="0.4.0"
-BUILDLOCK_REV="0a995d9fa779ac6083b30a5269a689643d6b26b2"
-BUILDLOCK_SHA256="9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97"
+# This commit is not on master yet (walletScrutinyCom !2244): if the merge drops it, change the pin.
+BUILDLOCK_VERSION="0.5.0"
+BUILDLOCK_REV="d2bf8a242fd9cc7a3d050d8060c191f04ad31ae8"
+BUILDLOCK_SHA256="b927cb139ee3c2e3f8c8129ee80d28a09a368221d758366fbcb96a9726a7e17f"
 GRADLE_DIR="/home/bull/.gradle"
 PUB_DIR="/home/bull/.pub-cache"
 CARGO_DIR="/home/bull/.cargo"
-BUILDLOCK_ARGS=(--gradle-home "$GRADLE_DIR" --src /app)
-BUILDLOCK_GAP="Dart and Rust packages are not listed in build-lock.json yet (ws-buildlock ${BUILDLOCK_VERSION})."
+BUILDLOCK_ARGS=(--gradle-home "$GRADLE_DIR" --pub-cache "$PUB_DIR" --cargo-home "$CARGO_DIR" --src /app)
 PLATFORM="linux/amd64"
 GRADLE_HEAP="4g"
 MIN_FREE_GB="${WS_MIN_FREE_GB:-70}"
@@ -451,7 +449,8 @@ logged "${W}/build.log" "${CTR[@]}" run --name "$BUILD_CTR" --platform "$PLATFOR
   for d in /app "$pub"/git/*/ "$cargo"/git/checkouts/*/*/; do
     [ ! -e "$d/.git" ] || git -C "$d" ls-files | grep -E "\.(so|a|aar|jar|dll|dylib|lib)$" | sed "s|^|${d%/}/|"
   done > "$o/git-binaries.txt"
-  [ ! -f /ws-buildlock.sh ] || bash /ws-buildlock.sh --out "$o/build-lock" "$@" > "$o/build-lock.log" 2>&1 || echo "ws-buildlock failed, exit $?"
+  [ ! -f /ws-buildlock.sh ] || timeout 1800 bash /ws-buildlock.sh --out "$o/build-lock" "$@" > "$o/build-lock.log" 2>&1 \
+    || { echo "ws-buildlock failed, exit $?"; rm -f "$o/build-lock/build-lock.json"; }
   exit 0' _ "$FORM" "$PUB_DIR" "$CARGO_DIR" "${BUILDLOCK_ARGS[@]}" --app-id "$APP_ID" --version "$VNAME" --platform android --commit "$COMMIT" || rc=$?
 space_report "after the app build"
 
@@ -494,10 +493,16 @@ ws_ok "Built ${OUT##*/}, sha256 $(ws_sha256 "$BUILT")"
 
 ws_section "BUILD RECORD (ws-buildlock ${BUILDLOCK_VERSION}, verdict unaffected)"
 BUILD_LOCK_FILE="" BL="${W}/build-lock/build-lock.json"
-if [[ -s "$BL" ]] && grep -q '"ecosystem": *"gradle"' "$BL"; then
-  BUILD_LOCK_FILE="$BL" LOCK_NOTE="build-lock.json lists the Gradle files this build used.${BUILDLOCK_GAP:+ ${BUILDLOCK_GAP}}"
+bln() { grep -o "\"ecosystem\": *\"$1\"" "$BL" 2>/dev/null | wc -l || true; }
+n_gra="$(bln gradle)" n_pub="$(bln pub)" n_car="$(bln cargo)"
+if [[ "$n_gra" -gt 0 && "$n_pub" -gt 0 && "$n_car" -gt 0 ]]; then
+  BUILD_LOCK_FILE="$BL" LOCK_NOTE="build-lock.json (ws-buildlock ${BUILDLOCK_VERSION}) lists ${n_gra} Gradle files, ${n_pub} Dart packages and ${n_car} Rust packages."
   ws_ok "${BL} (sha256 $(ws_sha256 "$BL"))"
-else rm -f -- "$BL"; LOCK_NOTE="No usable build-lock.json for this run."; ws_warn "No build-lock.json with Gradle rows (see ${W}/build-lock.log)."; fi
+else
+  [[ ! -e "$BL" ]] || mv -f -- "$BL" "${BL%.json}.incomplete.json"
+  LOCK_NOTE="No usable build-lock.json for this run."
+  ws_warn "No complete build-lock.json (${n_gra} Gradle, ${n_pub} Dart, ${n_car} Rust rows; see ${W}/build-lock.log)."
+fi
 ws_info "$LOCK_NOTE"
 # gradle-wrapper.jar only starts Gradle; anything else named here could end up in the app.
 GIT_BINS="$(grep -v '/gradle-wrapper\.jar$' "${W}/git-binaries.txt" 2>/dev/null | paste -sd' ' - || true)"
