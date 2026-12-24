@@ -2,7 +2,7 @@
 # ==============================================================================
 # keystone3pro_build.sh - Keystone 3 Pro Reproducible Build Verification
 # ==============================================================================
-# Version: v0.2.1
+# Version: v0.2.2
 # Organization: WalletScrutiny.com
 # Project: https://github.com/KeystoneHQ/keystone3-firmware
 # License: MIT
@@ -31,7 +31,7 @@
 
 set -eEuo pipefail
 
-SCRIPT_VERSION="v0.2.1"
+SCRIPT_VERSION="v0.2.2"
 APP_ID="keystone3.pro"
 REPO_URL="https://github.com/KeystoneHQ/keystone3-firmware"
 SCRIPT_PATH="$(readlink -f "$0")"
@@ -394,7 +394,7 @@ preflight_official_firmware() {
   log_info "Checking official firmware availability: ${url}"
   mapfile -t bind_args < <(wget_bind_args)
   probe="$("${CONTAINER_CMD}" run --rm "${DOWNLOAD_ARGS[@]}" "${GIT_IMAGE_TAG}" \
-    wget "${bind_args[@]}" --server-response --spider --user-agent='Mozilla/5.0' --tries=2 --timeout=20 "${url}" 2>&1 || true)"
+    wget "${bind_args[@]}" --server-response --spider --tries=2 --timeout=20 "${url}" 2>&1 || true)"
   status="$(printf '%s\n' "${probe}" | awk '/^[[:space:]]*HTTP\// {code=$2} END {print code}')"
   case "${status}" in
     404|410)
@@ -526,7 +526,7 @@ stage_official_firmware() {
     "${DOWNLOAD_ARGS[@]}" \
     -v "${WORK_DIR}:/work" \
     "${GIT_IMAGE_TAG}" \
-    wget "${bind_args[@]}" -O /work/official-keystone3.bin --user-agent='Mozilla/5.0' --tries=3 --timeout=30 "${url}"
+    wget "${bind_args[@]}" -O /work/official-keystone3.bin --tries=3 --timeout=30 "${url}"
 }
 
 sha256_file() {
