@@ -172,8 +172,9 @@ Usage: veruswallet_build.sh --version VERSION [--type appimage|verusd|komodod|pi
              from GitHub. Daemon releases must match the sha256 pinned here.
   --arch     x86_64-linux-gnu (only)
 
-One --type per run, each with its own verdict. Needs podman or docker, about 40 GB of disk and
-1 to 3 hours per type (WS_JOBS sets parallel jobs). Writes COMPARISON_RESULTS.yaml next to the
+One --type per run, each with its own verdict. Needs podman or docker. With 10 jobs, 1.3.0-1 took
+about 5 minutes for the app and 12 for one verusd compile (verusd compiles twice); WS_JOBS sets
+the jobs. The report ends with the disk space used. Writes COMPARISON_RESULTS.yaml next to the
 script; the workspace is a new folder in the current directory.
 Exit: 0 reproducible, 1 not reproducible/ftbfs/no verdict, 2 bad parameters.
 EOF2
@@ -222,8 +223,9 @@ parse_args() {
 }
 
 die_build() {   # STEP LOG: ftbfs only for a compiler, linker or bundler error, with no sign of a network, host or resource problem
+    # curl: (3) is left out: VerusCoin's dependency fetch prints it for every package, also in good builds.
     local hit
-    hit="$(grep -m1 -E 'curl: \([0-9]+\)|Could not resolve|Temporary failure|Connection (timed out|refused|reset)|Failed to fetch|Unable to connect|No space left|Disk quota exceeded|Cannot allocate memory|virtual memory exhausted|out of memory|(^|[^A-Za-z])Killed([^A-Za-z]|$)|signal terminated program|signal: 9|internal compiler error|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|socket hang up|Error: getaddrinfo|503 Service|502 Bad Gateway|429 Too Many|toomanyrequests' "$2" 2>/dev/null || true)"
+    hit="$(grep -m1 -E 'curl: \(([0-24-9]|[0-9]{2,})\)|Could not resolve|Temporary failure|Connection (timed out|refused|reset)|Failed to fetch|Unable to connect|No space left|Disk quota exceeded|Cannot allocate memory|virtual memory exhausted|out of memory|(^|[^A-Za-z])Killed([^A-Za-z]|$)|signal terminated program|signal: 9|internal compiler error|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|socket hang up|Error: getaddrinfo|503 Service|502 Bad Gateway|429 Too Many|toomanyrequests' "$2" 2>/dev/null || true)"
     [[ -z "$hit" ]] || ws_no_verdict "$1 failed, not shown to be the source's fault: ${hit:0:200}. See $2"
     FAIL_LINE="$(grep -m1 -E '\.(c|cc|cpp|cxx|h|hpp|inc|ipp|s|S):[0-9]+(:[0-9]+)?: ([Ff]atal )?[Ee]rror:|undefined reference to|multiple definition of|error\[E[0-9]{4}\]|error TS[0-9]+|Failed to compile|SyntaxError: ' "$2" 2>/dev/null | cut -c1-200 || true)"
     [[ -n "$FAIL_LINE" ]] || ws_no_verdict "$1 failed without a compiler, linker or bundler error. See $2"
@@ -552,11 +554,11 @@ run_verusd() {
 
 # folder_diff.py OFFICIAL OURS OFFICIAL_DIR OUR_DIR: what differs between two programs whose build folders have
 # names of the same length. Counts a folder name only where both files have theirs at the same place.
-# Last line: "folder only" or "other differences".
+# Last line: "identical", "folder only" or "other differences".
 FOLDER_DIFF_PY='import re, sys
 a, b = (open(f, "rb").read() for f in sys.argv[1:3])
 d, n = (x.encode() + b"/" for x in sys.argv[3:5])
-if a == b: print("identical to the official file, also in the neutral folder"); print("folder only"); sys.exit()
+if a == b: print("identical to the official file, also in the neutral folder"); print("identical"); sys.exit()
 if len(a) != len(b): print("size differs: official %d, neutral build %d bytes" % (len(a), len(b))); print("other differences"); sys.exit()
 c, total = bytearray(b), sum(x != y for x, y in zip(a, b))
 at = [m.start() for m in re.finditer(re.escape(n), b) if a[m.start():m.start() + len(d)] == d]
@@ -572,7 +574,7 @@ print("other differences" if rest else "folder only")'
 
 # The same build in a neutral folder, after the verdict and never part of it: if it fails, the note says so.
 verus_neutral() {
-    local O="$W/ours-neutral" b out t="" only=yes
+    local O="$W/ours-neutral" b out t="" only=same
     if [[ "$VERDICT" != reproducible ]]; then
         FOLDER_NOTE+=$'\n'"Neutral-folder comparison: not run, because the build in ${VERUS_DIR} already differs from the release."
         return
@@ -585,11 +587,16 @@ verus_neutral() {
         for b in verusd verus; do
             out="$(tools 'python3 /w/out/folder_diff.py "/w/rel/verusd/$1" "/w/ours-neutral/$1" "$2" "$3"' "$b" "$VERUS_DIR" "$NEUTRAL_DIR")" \
                 || { only=unknown; t+=$'\n'"  ${b}: could not be compared"; continue; }
-            [[ "${out##*$'\n'}" == "folder only" || "$only" == unknown ]] || only=no
+            case "${out##*$'\n'}:${only}" in
+                *:unknown|identical:*|"folder only:no") ;;
+                "folder only:"*) only=yes ;;
+                *) only=no ;;
+            esac
             t+=$'\n'"  ${b}: ${out%$'\n'*}. This build's sha256: $(ws_sha256 "$O/$b")"
         done
-        FOLDER_NOTE+=$'\n'"Neutral-folder comparison: built again from the same source, image and commands in ${NEUTRAL_DIR}. Against the official files:${t}"
+        FOLDER_NOTE+=$'\n'"Neutral-folder comparison: built again from the same source, image and commands in ${NEUTRAL_DIR} (a name as long as ${VERUS_DIR}, so nothing in the files moves). Against the official files:${t}"
         case "$only" in
+            same) FOLDER_NOTE+=$'\n'"The build folder changes nothing in these files." ;;
             yes) FOLDER_NOTE+=$'\n'"The build folder is the only cause of these differences." ;;
             no) FOLDER_NOTE+=$'\n'"Other bytes change along with the folder name; the build in ${VERUS_DIR} still matches the release." ;;
         esac
