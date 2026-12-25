@@ -590,7 +590,8 @@ else
 fi
 crun builtmeta --network none -v "${WS}:/w" "$TOOLS_IMG" bash /w/ctx/meta.sh /w/rendered built > "${WS}/rendered/meta.txt" || nov "Could not read our APKs."
 while IFS='|' read -r f pkg split code _; do
-  [[ "$pkg|$code" == "${APP_ID}|${vcode}" ]] || nov "Our ${f} is ${pkg} versionCode ${code}, not ${APP_ID} ${vcode}: ${ref} is not the source of this file."
+  [[ "$pkg" == "$APP_ID" ]] || nov "Our ${f} is the app '${pkg}', not ${APP_ID}: ${ref} is not the source of this file."
+  [[ "$code" == "$vcode" ]] || nov "Version codes differ: the official file has ${vcode}, our ${f} has ${code:-none}. We probably built the wrong commit (${ref}, ${commit}), so there is no result."
 done < "${WS}/rendered/meta.txt"
 
 # ---- Comparison ----------------------------------------------------------------------------
