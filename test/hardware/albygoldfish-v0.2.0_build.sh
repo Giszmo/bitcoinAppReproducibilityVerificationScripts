@@ -16,8 +16,8 @@
 #   3. The build image and folder, by whether the tag has firmware/Dockerfile:
 #      yes (0.6.0 and later): the image its FROM line names, source in /build, as firmware/reproducible.py does.
 #        Accepted only if it is the official Python image pinned by sha256; otherwise no verdict. If the rest
-#        of the Dockerfile or reproducible.py is not the 0.6.0 one, only a match counts: any other result
-#        ends with no verdict, because this script may be missing a new step.
+#        of the Dockerfile, reproducible.py or release.yml's docker lines are not the 0.6.0 ones, only a match
+#        counts: any other result ends with no verdict, because this script may be missing a new step.
 #      no (0.5.2 and earlier): python:3.12, source where GitHub's runner checks it out, as release.yml did.
 #   4. Upstream's steps: PlatformIO from .github/requirements/platformio.txt with --require-hashes; every
 #      archive in firmware/toolchain.sha256 downloaded, checked and put in PlatformIO's download cache;
@@ -99,8 +99,8 @@ RELEASES="https://github.com/getAlby/goldfish/releases/download"
 # python:3.12-bookworm, linux/amd64 (Python 3.12.16, 2026-12-04): python3, git, curl, coreutils. Fetches and
 # compares in every run, and builds the releases that have no firmware/Dockerfile.
 TOOLS_IMAGE="docker.io/library/python@sha256:1e779b7cd34cfa31225685e16e8a09af62eebdc4901ad95e9858c4764338b596"
-# sha256 of 0.6.0's Dockerfile (without FROM, comments and empty lines) followed by its reproducible.py.
-RECIPE_SHA256="ade0c39b51274f12954882ce7cc78b29a80068f2bb8589351e65484a720ab78c"
+# sha256 of 0.6.0's Dockerfile (without FROM, comments and empty lines), reproducible.py and release.yml's docker lines.
+RECIPE_SHA256="b3de241074abff2abfebd0c2e9588e3fc3da38f35cc85ea0e0b93c54cc9a02b1"
 PIO_ENV="rp2350_touch_lcd_2"
 
 usage() {
@@ -246,9 +246,9 @@ if [[ -f "${H}/firmware/Dockerfile" ]]; then
   IMAGE_WHY="official Python image, from the FROM line of Alby's firmware/Dockerfile"
   RECIPE="Alby's firmware/Dockerfile and reproducible.py do"
   R=/root SRC=/build PIO=/opt/pio
-  got="$({ grep -vE '^[[:space:]]*(#|$)|^FROM ' "$DF"; cat "${H}/firmware/reproducible.py"; } | sha256sum | cut -d' ' -f1)"
-  [[ "$got" == "$RECIPE_SHA256" ]] || RECIPE_NEW="firmware/Dockerfile or reproducible.py is not the 0.6.0 one"
-  grep -q 'docker build .*-f firmware/Dockerfile' "${H}/.github/workflows/release.yml" || RECIPE_NEW="release.yml does not build with firmware/Dockerfile"
+  got="$({ grep -vE '^[[:space:]]*(#|$)|^FROM ' "$DF"; cat "${H}/firmware/reproducible.py"
+    grep -E '^[[:space:]]*docker ' "${H}/.github/workflows/release.yml" || true; } | sha256sum | cut -d' ' -f1)"
+  [[ "$got" == "$RECIPE_SHA256" ]] || RECIPE_NEW="firmware/Dockerfile, reproducible.py or the docker lines in release.yml are not the 0.6.0 ones"
   [[ -z "$RECIPE_NEW" ]] || ws_warn "${RECIPE_NEW}: only a match will count; anything else ends with no verdict"
 else
   grep -q 'pio run$' "${H}/.github/workflows/release.yml" && grep -q 'toolchain.sha256' "${H}/.github/workflows/release.yml" \
@@ -294,6 +294,7 @@ in_ctr 'command -v git > /dev/null || for i in 1 2 3; do
   done > /tmp/apt.log 2>&1
   command -v git > /dev/null || { tail -n 5 /tmp/apt.log; exit 1; }
   git config --system safe.directory "*" && python3 --version && git --version' || ws_no_verdict "could not set up git in $CTR"
+PY_RUNS="$(in_ctr 'python3 --version')" || ws_no_verdict "could not run python3 in $CTR"   # the tag text in FROM proves nothing
 
 RC=0 BG_PID="" TAIL_PID=""
 ENGINE=("$WS_ENGINE")
@@ -491,7 +492,7 @@ case "$VERDICT" in
   *) DIFF_TEXT="$(ws_diff_preview "$DIFF_FILE")" ;;
 esac
 NOTES="Alby Goldfish ${VERSION} firmware.uf2: ${TAG} (${COMMIT}, ${TAG_TYPE} tag) built in ${SRC} as ${RECIPE}: PlatformIO from the hash-pinned requirements, every archive checked against firmware/toolchain.sha256, then pio run.
-Build image: ${IMAGE_NAMED} (${IMAGE_WHY}).
+Build image: ${IMAGE_NAMED} (${IMAGE_WHY}). It runs ${PY_RUNS}.
 Official file matches the release's SHA256SUMS (not signed; the GitHub build attestation is not checked).
 No signature in the firmware and no secure boot: nothing set aside.
 No build-lock.json: ws-buildlock reads no PlatformIO packages (#1000)."
@@ -509,7 +510,7 @@ echo
 ws_results_block "$APP_ID" "N/A" "$VERSION" "N/A" "$VERDICT" "$OFF_SHA" "$COMMIT" "$DIFF_TEXT"
 echo
 echo "----- Build image -----"
-echo "${IMAGE_NAMED} (${IMAGE_WHY})"
+echo "${IMAGE_NAMED} (${IMAGE_WHY}); it runs ${PY_RUNS}"
 echo "----- Signatures -----"
 echo "Source:   tag ${TAG}, ${TAG_TYPE}; tag object ${TAG_SIG}; commit ${COMMIT_SIG}; not checked against a key"
 echo "Release:  ${REL_SIG}"
