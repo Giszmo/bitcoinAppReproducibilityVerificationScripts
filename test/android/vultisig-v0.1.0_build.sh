@@ -15,12 +15,13 @@
 # - The commit, not the tag: v1.0.126 points at 29a4004b, the official APKs name f680c621, the head of a pull request
 #   that was squash-merged. The commit is accepted only if it is on a branch or tag of the repository, or if a commit
 #   on the default branch has the same files. Otherwise there is no verdict.
-# - Play splits: bundletool makes the languages and densities given, from a copy of the bundle with
-#   BundleConfig sparseEncoding=VARIANT_FOR_SDK_32 (the variant Play serves to SDK 32+). GitHub: --mode=universal.
+# - Play splits: bundletool makes the languages and densities given, for the Android level the official base.apk
+#   names (Play serves one variant from SDK 32 on and one below). GitHub: --mode=universal.
 # - Accepted, everything else counts: root signature files and stamp-cert-sha256 that only the official APK has;
 #   the meta-data Google Play adds to the manifest, by exact name and value; resources.arsc if only typesCount
 #   differs and it equals the real number of type chunks.
-# - Ready-made libraries (app/libs, Trust Wallet Core) are listed with their sha256, not rebuilt yet (#1034).
+# - Ready-made libraries (app/libs, Trust Wallet Core) are listed with their sha256, not rebuilt yet (#1034);
+#   those in the repository are hashed before the build runs.
 # Env GITHUB_TOKEN: a classic token with read:packages and nothing else, for Trust Wallet Core on GitHub Packages.
 # It reaches the build container by name, as GH_TOKEN. The log is masked and the workspace searched for it at exit.
 # Library ws-rb-core (#1023); build-lock.json (#1000) never changes the verdict. A network or tool failure gives
@@ -189,24 +190,6 @@ RUN curl -fsSL --retry 3 --retry-max-time 120 -o /opt/bundletool.jar https://git
     && chmod 0644 /opt/*.jar
 ENV PATH="/opt/android-sdk/build-tools/36.0.0:\${PATH}"
 DOCKER
-cat > "${WS}/ctx/SetSparse.java" <<'JAVA'
-// Copies a bundle entry by entry; only BundleConfig.pb changes.
-import java.io.*; import java.util.*; import java.util.zip.*; import com.android.bundle.Config.*;
-public class SetSparse { public static void main(String[] a) throws Exception {
-  try (ZipFile in = new ZipFile(a[0]); ZipOutputStream out = new ZipOutputStream(new FileOutputStream(a[1]))) {
-    for (Enumeration<? extends ZipEntry> en = in.entries(); en.hasMoreElements();) {
-      ZipEntry e = en.nextElement(); byte[] b = in.getInputStream(e).readAllBytes();
-      if (e.getName().equals("BundleConfig.pb")) {
-        BundleConfig.Builder c = BundleConfig.parseFrom(b).toBuilder();
-        ResourceOptimizations.Builder r = c.getOptimizationsBuilder().getResourceOptimizationsBuilder();
-        System.out.println("BundleConfig sparseEncoding: " + r.getSparseEncoding() + " -> VARIANT_FOR_SDK_32");
-        r.setSparseEncoding(ResourceOptimizations.SparseEncoding.VARIANT_FOR_SDK_32);
-        b = c.build().toByteArray(); }
-      ZipEntry o = new ZipEntry(e.getName()); o.setTime(e.getTime());
-      if (e.getMethod() == ZipEntry.STORED) { CRC32 k = new CRC32(); k.update(b);
-        o.setMethod(ZipEntry.STORED); o.setSize(b.length); o.setCompressedSize(b.length); o.setCrc(k.getValue()); }
-      out.putNextEntry(o); out.write(b); out.closeEntry(); } } } }
-JAVA
 cat > "${WS}/ctx/worker.py" <<'PY'
 import hashlib, json, pathlib, re, shutil, struct, subprocess, sys, traceback, urllib.error, urllib.request, zipfile
 W = pathlib.Path('/work')
@@ -367,17 +350,19 @@ def source():
         with urllib.request.urlopen(f'{url[1]}-wrapper.jar.sha256'.replace('\\', ''), timeout=60) as r: want = r.read().decode().strip()
         if jar != want: raise RuntimeError(f'gradle-wrapper.jar {jar} is not the one Gradle published for {url[2]}.')
     print(f'gradle-wrapper.jar sha256 {jar}: published by Gradle. Gradle {url[2]}, pinned by sha256')
+    # Listed here, before the build runs, so the build can't change what is listed.
+    names = sorted(n for n in git('ls-files', '-z').split('\0') if re.search(r'\.(aar|jar|so|a|dex)$', n) and not n.endswith('/gradle-wrapper.jar'))
+    (W / 'build/ready-made.txt').write_text(''.join(f'{n} SHA-256 {sha(src / n)}\n' for n in names))
     (W / 'build/source.txt').write_text('\n'.join(lines) + '\n')
     print('\n'.join(lines))
 
 def libs():
-    src, cache = W / 'source', W / 'gradle-home/caches/modules-2/files-2.1'
-    names = output(['git', '-C', str(src), 'ls-files', '-z']).split('\0')
-    rows = [f'{n} SHA-256 {sha(src / n)}' for n in sorted(names) if re.search(r'\.(aar|jar|so|a|dex)$', n) and not n.endswith('/gradle-wrapper.jar')]
+    # Adds Trust Wallet Core, which Gradle downloads during the build, to the list made by source().
+    cache = W / 'gradle-home/caches/modules-2/files-2.1'
     core = sorted(p for p in cache.glob('com.trustwallet/*/*/*/*') if p.suffix in ('.aar', '.jar'))
-    rows += ['com.trustwallet:{}:{} SHA-256 {}'.format(*p.relative_to(cache).parts[1:3], sha(p)) for p in core]
+    rows = ['com.trustwallet:{}:{} SHA-256 {}'.format(*p.relative_to(cache).parts[1:3], sha(p)) for p in core]
     if not core: rows.append('com.trustwallet:wallet-core: not found in the Gradle cache')
-    (W / 'build/ready-made.txt').write_text('\n'.join(rows) + '\n')
+    with open(W / 'build/ready-made.txt', 'a') as f: f.write('\n'.join(rows) + '\n')
 
 # ---- comparison ----
 def bundletool(bundle, name, *args):
@@ -397,14 +382,12 @@ def build_apks(info):
     print('Bundle:', found[0].name, 'sha256', sha(found[0]))
     if info['kind'] == 'universal': made = bundletool(found[0], 'universal', '--mode=universal')
     else:
-        sparse = W / 'built/sdk32.aab'
-        print(output(['java', '-cp', '/opt/bundletool.jar', str(W / 'ctx/SetSparse.java'), str(found[0]), str(sparse)]), end='')
         made = []
         for dpi in info['densities']:
             spec = {'supportedAbis': info['abis'], 'screenDensity': DPIS[dpi], 'sdkVersion': info['sdk'], 'supportedLocales': info['languages']}
             (W / f'built/{dpi}.json').write_text(json.dumps(spec) + '\n')
             print('Device spec:', json.dumps(spec))
-            made += bundletool(sparse, dpi, f'--device-spec={W}/built/{dpi}.json')
+            made += bundletool(found[0], dpi, f'--device-spec={W}/built/{dpi}.json')
     built = {}
     for p in made:
         f = package_fields(p)
