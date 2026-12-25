@@ -1,9 +1,9 @@
 #!/bin/bash
 #
 # veruswallet_build.sh - Verus Desktop (Linux AppImage) Reproducible Build Verifier
-# Version: v0.1.4
+# Version: v0.1.5
 # Last modified by: Danny Garcia, Carol (Buzz), Claude Code
-# Last modified on: 2026-12-14
+# Last modified on: 2026-12-25
 # Organization: WalletScrutiny.com
 # Project: https://github.com/VerusCoin/Verus-Desktop
 # LICENSE: MIT License
@@ -21,8 +21,12 @@
 #                         assets/bin/linux64). Verdict: the official AppImage against ours, byte for
 #                         byte. The unpacked runtime and SquashFS entries are evidence only.
 #     verusd              VerusCoin's Verus-CLI-Linux release, rebuilt in VerusCoin's own builder
-#                         image (steps from their 1.2.17-6 CI) at a neutral path (/veruscoin), git core.abbrev 7,
-#                         then strip --strip-debug (that image's strip): verusd, verus, README, fetch scripts.
+#                         image (steps from their 1.2.17-6 CI), git core.abbrev 7, then strip --strip-debug (that
+#                         image's strip): verusd, verus, README, fetch scripts. Built in /verus, NOT a neutral
+#                         folder: the official programs name that folder, and a difference that is only the build
+#                         folder counts as reproducible (Luis, 2026-12-19). The output and the YAML notes say so.
+#                         If all files match, a second build in the neutral /build shows what the folder changes:
+#                         evidence only, never the verdict. It adds one full compile (about 12 minutes).
 #     komodod             Komodo's linux tarball, rebuilt with zcutil/build.sh in ubuntu:20.04 at
 #                         a neutral path (/komodo), then plain strip: komodod, komodo-cli, komodo-tx, wallet-utility.
 #     pirated             Pirate's x86_64 CLI zip, rebuilt with upstream's ubuntu20.04-linux.Dockerfile
@@ -38,7 +42,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="v0.1.4"
+SCRIPT_VERSION="v0.1.5"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1)" || true
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -103,10 +107,11 @@ VERUS_IMAGE="docker.io/asherd/verus-builders@sha256:f06e3f6e809f450143d4a00861a3
 FOCAL_IMAGE="docker.io/library/ubuntu@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214"   # 20.04
 UBU_SNAP="20260825T000000Z"   # snapshot.ubuntu.com for the Komodo image: holds gcc-9 9.4.0-1ubuntu1~20.04.2, as the official komodod says
 YARN_VERSION="1.22.22"
-BUILDLOCK_REV="0a995d9fa779ac6083b30a5269a689643d6b26b2"   # ws-buildlock 0.4.0: reads Yarn 1's yarn.lock
-BUILDLOCK_SHA256="9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97"
+BUILDLOCK_REV="d2bf8a242fd9cc7a3d050d8060c191f04ad31ae8"   # ws-buildlock 0.5.0
+BUILDLOCK_SHA256="b927cb139ee3c2e3f8c8129ee80d28a09a368221d758366fbcb96a9726a7e17f"
 APP_DIR="/verus-desktop"   # neutral: upstream publishes no build path
-VERUS_DIR="/veruscoin"   # neutral: never the /verus read from the official verusd (upstream-fixable leak; diffs stay unaccounted)
+VERUS_DIR="/verus"   # upstream's folder, read from the official verusd; allowed for verusd only (Luis, 2026-12-19) and always reported
+NEUTRAL_DIR="/build"   # second verusd build, evidence only; as long as /verus, so nothing in the files moves
 KMD_DIR="/komodo"   # neutral: never the path read from the official komodod (upstream-fixable leak; diffs stay unaccounted)
 APP_VERSION="" APP_ARCH="x86_64-linux-gnu" APP_TYPE="appimage" BINARY_PATH=""
 JOBS="${WS_JOBS:-$(nproc 2>/dev/null || echo 4)}"
@@ -136,7 +141,14 @@ set_pins() {
             VERUS_REL="https://github.com/VerusCoin/VerusCoin/releases/download/v1.3.0-1/Verus-CLI-Linux-v1.3.0-1-x86_64.tgz"
             VERUS_REL_SHA="8dd1d50641f4e011720509bc56310edbd1b6a4fdbbb91fd30771565c35b03379"
             ;;
-        *) ws_invalid "Verus Desktop ${1} is not pinned in this script (known: 1.3.0, 1.3.0-1); its daemon versions must be read from that release first" ;;
+        1.3.0-3)   # only verusd moved again; there is no 1.3.0-2 pin
+            set_pins 1.3.0
+            DESKTOP_REF="v1.3.0-3" DESKTOP_COMMIT="fa23555a4e00dcf1cf9d0ecf52fd06610e1b501a"
+            VERUS_REF="v1.3.0-3" VERUS_COMMIT="09f8bfa13d9ecc22133b29537c576e8c30af8a18"
+            VERUS_REL="https://github.com/VerusCoin/VerusCoin/releases/download/v1.3.0-3/Verus-CLI-Linux-v1.3.0-3-x86_64.tgz"
+            VERUS_REL_SHA="be2545c1174869d935e4a9f6f08c328f148db48959e44506216dcd4477bd87e3"
+            ;;
+        *) ws_invalid "Verus Desktop ${1} is not pinned in this script (known: 1.3.0, 1.3.0-1, 1.3.0-3); its daemon versions must be read from that release first" ;;
     esac
 }
 VERUS_REPO="https://github.com/VerusCoin/VerusCoin.git"
@@ -150,9 +162,10 @@ veruswallet_build.sh - Verus Desktop (Linux x86_64) reproducible build verificat
 
 Usage: veruswallet_build.sh --version VERSION [--type appimage|verusd|komodod|pirated] [--binary FILE|DIR] [--arch x86_64-linux-gnu]
 
-  --version  Verus Desktop version, e.g. 1.3.0-1 (required); it fixes the daemon versions too
+  --version  Verus Desktop version, e.g. 1.3.0-3 (required); it fixes the daemon versions too
   --type     appimage (default): Verus-Desktop-Linux-vX.Y.Z-x86_64.tgz, AppImage inside
-             verusd:  the Verus-CLI-Linux-v*-x86_64.tgz release the app bundles
+             verusd:  the Verus-CLI-Linux-v*-x86_64.tgz release the app bundles; built in upstream's
+                      folder /verus, then again in /build to show what the folder changes
              komodod: the komodo-*-linux.tar.gz release the app bundles
              pirated: the pirate-cli-x86_64-linux-v*.zip release the app bundles (Tor, i2pd included)
   --binary   the official file for --type (or a folder holding it); without it, it is downloaded
@@ -208,12 +221,13 @@ parse_args() {
     fi
 }
 
-die_build() {   # STEP LOG: ftbfs only when nothing points at the network, the host or resources
+die_build() {   # STEP LOG: ftbfs only for a compiler, linker or bundler error, with no sign of a network, host or resource problem
     local hit
-    hit="$(grep -m1 -E 'curl: \([0-9]+\)|Could not resolve|Temporary failure|Connection (timed out|refused|reset)|Failed to fetch|Unable to connect|No space left|Cannot allocate memory|virtual memory exhausted|Killed|signal terminated program|internal compiler error|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|socket hang up|Error: getaddrinfo|503 Service|502 Bad Gateway|429 Too Many|toomanyrequests' "$2" 2>/dev/null || true)"
+    hit="$(grep -m1 -E 'curl: \([0-9]+\)|Could not resolve|Temporary failure|Connection (timed out|refused|reset)|Failed to fetch|Unable to connect|No space left|Disk quota exceeded|Cannot allocate memory|virtual memory exhausted|out of memory|(^|[^A-Za-z])Killed([^A-Za-z]|$)|signal terminated program|signal: 9|internal compiler error|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|socket hang up|Error: getaddrinfo|503 Service|502 Bad Gateway|429 Too Many|toomanyrequests' "$2" 2>/dev/null || true)"
     [[ -z "$hit" ]] || ws_no_verdict "$1 failed, not shown to be the source's fault: ${hit:0:200}. See $2"
+    FAIL_LINE="$(grep -m1 -E '\.(c|cc|cpp|cxx|h|hpp|inc|ipp|s|S):[0-9]+(:[0-9]+)?: ([Ff]atal )?[Ee]rror:|undefined reference to|multiple definition of|error\[E[0-9]{4}\]|error TS[0-9]+|Failed to compile|SyntaxError: ' "$2" 2>/dev/null | cut -c1-200 || true)"
+    [[ -n "$FAIL_LINE" ]] || ws_no_verdict "$1 failed without a compiler, linker or bundler error. See $2"
     FAIL_STEP="$1"
-    FAIL_LINE="$(grep -E '(^|[^a-z])(error|Error|ERROR)[: ]' "$2" 2>/dev/null | grep -v -E 'warning|-Werror|error\.(o|h|cpp|c)' | head -1 | cut -c1-200 || true)"
     VERDICT=ftbfs
 }
 
@@ -301,7 +315,7 @@ main() {
     W="$WS_WORKDIR"
     local tag; tag="$(ws_sanitize "$WS_RUN_ID")"
     TOOLS_IMG="localhost/ws-veruswallet-tools:${tag}" KMD_IMG="localhost/ws-veruswallet-kmd:${tag}"
-    VERDICT="" FAIL_STEP="" FAIL_LINE="" DIFF_TEXT="" COMMIT="" REF="" SIG_NOTE="" EXTRA=""
+    VERDICT="" FAIL_STEP="" FAIL_LINE="" DIFF_TEXT="" COMMIT="" REF="" SIG_NOTE="" EXTRA="" FOLDER_NOTE=""
     BUILT_HASH="N/A" OFF_BIN_HASH="N/A" CMP_TABLE="" CMP_DIFF=0 CMP_MATCH=0 CMP_NOSRC=""
     mkdir -p "$W/out" "$W/src" "$W/official" "$W/rel" "$W/ours"
     echo "Type: ${APP_TYPE}. Jobs: ${JOBS}"
@@ -377,12 +391,19 @@ EOD
             "https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/${BUILDLOCK_REV}/scripts/rb/ws-buildlock.sh" \
             && [[ "$(ws_sha256 "$W/out/ws-buildlock.sh")" == "$BUILDLOCK_SHA256" ]]; then
             # --platform as the verification form has it: desktop verifications are linux, windows or macos.
-            if tools 'bash /w/out/ws-buildlock.sh --out /w/bl-staging --src /w/src --app-id "$1" --version "$2" --platform linux --commit "$3"' \
-                "$APP_ID" "$APP_VERSION" "$COMMIT" > "$W/out/build-lock.log" 2>&1 \
+            if tools 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"
+                bash /w/out/ws-buildlock.sh --out /w/bl-staging --src "/w/src/$4" --app-id "$1" --version "$2" --platform linux --commit "$3"' \
+                "$APP_ID" "$APP_VERSION" "$COMMIT" "$APP_TYPE" > "$W/out/build-lock.log" 2>&1 \
                 && grep -q "\"commit\":\"${COMMIT}\"" "$W/bl-staging/build-lock.json" 2>/dev/null; then
-                mv -T "$W/bl-staging" "$W/build-lock"
-                BL_NOTE="build-lock/build-lock.json, sha256 $(ws_sha256 "$W/build-lock/build-lock.json"), $(tools 'python3 -c "import json, sys; d = json.load(open(sys.argv[1])); print(\"lockfiles: %d, artifacts: %d\" % (len(d.get(\"lockfiles\") or []), len(d.get(\"artifacts\") or [])))" "$1"' /w/build-lock/build-lock.json 2>/dev/null || echo 'lockfiles: unknown')"
-                ws_ok "$BL_NOTE"
+                local n; n="$(tools 'python3 -c "import json, sys; d = json.load(open(sys.argv[1])); print(len(d.get(\"lockfiles\") or []), len(d.get(\"artifacts\") or []))" "$1"' /w/bl-staging/build-lock.json 2>/dev/null || true)"
+                if [[ "$n" == "0 0" ]]; then
+                    BL_NOTE="none: ${REF} has no lockfile that ws-buildlock reads"
+                    rm -rf -- "$W/bl-staging"; echo "Build record: ${BL_NOTE}"
+                else
+                    mv -T "$W/bl-staging" "$W/build-lock"
+                    BL_NOTE="build-lock/build-lock.json, sha256 $(ws_sha256 "$W/build-lock/build-lock.json"), lockfiles: ${n% *}, artifacts: ${n#* }"
+                    ws_ok "$BL_NOTE"
+                fi
             else ws_warn "No usable build-lock.json; see $W/out/build-lock.log"; fi
         else ws_warn "build-lock skipped: no ws-buildlock.sh with sha256 ${BUILDLOCK_SHA256}"; fi
     fi
@@ -497,25 +518,87 @@ EOD
     phase_done "compare"
 }
 
-# ---- verusd: steps of VerusCoin's 1.2.17-6 CI (build:linux) in their builder image, at a neutral path ----
+# ---- verusd: steps of VerusCoin's 1.2.17-6 CI (build:linux) in their builder image, in upstream's folder ----
 # The version string takes a 7-digit commit (core.abbrev 7); the release has no debug sections (strip --strip-debug).
+# verus_build SRC DIR LOG: the only build command for verusd. Both builds run it; only DIR differs.
+verus_build() {
+    ws_ctr run --rm --user 0:0 -e HOME=/root -v "$1:$2" -w "$2" --entrypoint bash \
+        "$VERUS_IMAGE" -c "git config --global core.abbrev 7 && git config --global --add safe.directory $2 && zcutil/build.sh -j${JOBS}" \
+        < /dev/null > "$3" 2>&1
+}
+verus_strip() {   # SRC OUT LOG
+    ws_ctr run --rm --user 0:0 -v "$1:/v" -v "$2:/o" -w /v/src --entrypoint bash "$VERUS_IMAGE" -c '
+        for b in verusd verus; do strip --strip-debug -o /o/$b $b || exit 1; done' < /dev/null > "$3" 2>&1
+}
 run_verusd() {
-    ws_section "Build verusd (VerusCoin ${VERUS_REF})"
-    if ! ws_ctr run --rm --user 0:0 -e HOME=/root -v "$S:${VERUS_DIR}" -w "$VERUS_DIR" --entrypoint bash \
-        "$VERUS_IMAGE" -c "git config --global core.abbrev 7 && git config --global --add safe.directory ${VERUS_DIR} && zcutil/build.sh -j${JOBS}" \
-        < /dev/null > "$W/out/build-verus.log" 2>&1; then
+    local O="$W/ours/verus-cli" n
+    n="$( { grep -a -o -F "${VERUS_DIR}/" "$W/rel/verusd/verusd" || true; } | wc -l)"
+    FOLDER_NOTE="Build folder: ${VERUS_DIR}, upstream's own, not a neutral one. The official verusd names ${VERUS_DIR}/ ${n// /} times, and WalletScrutiny counts a difference that is only the build folder as reproducible."
+    ws_section "Build verusd (VerusCoin ${VERUS_REF}) in ${VERUS_DIR}"
+    echo "$FOLDER_NOTE"
+    cp -a "$S" "$W/src-neutral" || ws_no_verdict "could not copy the source"   # untouched copy for the second build
+    if ! verus_build "$S" "$VERUS_DIR" "$W/out/build-verus.log"; then
         die_build "verusd build" "$W/out/build-verus.log"; phase_done "verusd"; return
     fi
-    local O="$W/ours/verus-cli"
     mkdir -p "$O"
-    ws_ctr run --rm --user 0:0 -v "$S:/v" -v "$O:/o" -w /v/src --entrypoint bash "$VERUS_IMAGE" -c '
-        for b in verusd verus; do strip --strip-debug -o /o/$b $b || exit 1; done' \
-        < /dev/null > "$W/out/strip-verus.log" 2>&1 || ws_no_verdict "could not strip verusd/verus. See $W/out/strip-verus.log"
+    verus_strip "$S" "$O" "$W/out/strip-verus.log" || ws_no_verdict "could not strip verusd/verus. See $W/out/strip-verus.log"
     phase_done "verusd"
     cp "$S/doc/man/verus-cli/linux/README.txt" "$O/README.txt"
     cp "$S/zcutil/fetch-params.sh" "$O/fetch-params"
     cp "$S/vcutil/fetch-bootstrap.sh" "$O/fetch-bootstrap"
     daemon_verdict verusd "$O"
+    verus_neutral
+}
+
+# folder_diff.py OFFICIAL OURS OFFICIAL_DIR OUR_DIR: what differs between two programs whose build folders have
+# names of the same length. Counts a folder name only where both files have theirs at the same place.
+# Last line: "folder only" or "other differences".
+FOLDER_DIFF_PY='import re, sys
+a, b = (open(f, "rb").read() for f in sys.argv[1:3])
+d, n = (x.encode() + b"/" for x in sys.argv[3:5])
+if a == b: print("identical to the official file, also in the neutral folder"); print("folder only"); sys.exit()
+if len(a) != len(b): print("size differs: official %d, neutral build %d bytes" % (len(a), len(b))); print("other differences"); sys.exit()
+c, total = bytearray(b), sum(x != y for x, y in zip(a, b))
+at = [m.start() for m in re.finditer(re.escape(n), b) if a[m.start():m.start() + len(d)] == d]
+for p in at: c[p:p + len(d)] = d
+note = b"\x04\0\0\0\x14\0\0\0\x03\0\0\0GNU\0"
+p, build_id = a.find(note), False
+if p >= 0 and p == b.find(note):
+    p += len(note); build_id = a[p:p + 20] != c[p:p + 20]; c[p:p + 20] = a[p:p + 20]
+rest = [i for i in range(len(a)) if a[i] != c[i]] if a != c else []
+print("%d bytes differ: the folder name in %d places%s; other bytes: %d%s" % (total, len(at),
+      ", and the build ID (the linker\x27s checksum of the program)" if build_id else "", len(rest), " (first at offset %d)" % rest[0] if rest else ""))
+print("other differences" if rest else "folder only")'
+
+# The same build in a neutral folder, after the verdict and never part of it: if it fails, the note says so.
+verus_neutral() {
+    local O="$W/ours-neutral" b out t="" only=yes
+    if [[ "$VERDICT" != reproducible ]]; then
+        FOLDER_NOTE+=$'\n'"Neutral-folder comparison: not run, because the build in ${VERUS_DIR} already differs from the release."
+        return
+    fi
+    ws_section "Second verusd build, in the neutral folder ${NEUTRAL_DIR} (evidence only)"
+    mkdir -p "$O"
+    printf '%s\n' "$FOLDER_DIFF_PY" > "$W/out/folder_diff.py"
+    if verus_build "$W/src-neutral" "$NEUTRAL_DIR" "$W/out/build-verus-neutral.log" \
+        && verus_strip "$W/src-neutral" "$O" "$W/out/strip-verus-neutral.log"; then
+        for b in verusd verus; do
+            out="$(tools 'python3 /w/out/folder_diff.py "/w/rel/verusd/$1" "/w/ours-neutral/$1" "$2" "$3"' "$b" "$VERUS_DIR" "$NEUTRAL_DIR")" \
+                || { only=unknown; t+=$'\n'"  ${b}: could not be compared"; continue; }
+            [[ "${out##*$'\n'}" == "folder only" || "$only" == unknown ]] || only=no
+            t+=$'\n'"  ${b}: ${out%$'\n'*}. This build's sha256: $(ws_sha256 "$O/$b")"
+        done
+        FOLDER_NOTE+=$'\n'"Neutral-folder comparison: built again from the same source, image and commands in ${NEUTRAL_DIR}. Against the official files:${t}"
+        case "$only" in
+            yes) FOLDER_NOTE+=$'\n'"The build folder is the only cause of these differences." ;;
+            no) FOLDER_NOTE+=$'\n'"Other bytes change along with the folder name; the build in ${VERUS_DIR} still matches the release." ;;
+        esac
+    else
+        FOLDER_NOTE+=$'\n'"Neutral-folder comparison: not available, the second build did not finish (out/build-verus-neutral.log). The verdict does not depend on it."
+    fi
+    printf '%s\n' "$FOLDER_NOTE" > "$W/out/folder.txt"
+    echo "Result: under Build folder, below."
+    phase_done "verusd, neutral folder"
 }
 
 # ---- komodod: zcutil/build.sh at a neutral path, then plain strip (the release recipe is not published) ----
@@ -589,6 +672,7 @@ Verdict: the official AppImage against ours, byte for byte (ours: ${BUILT_HASH})
     [[ "$APP_TYPE" == appimage ]] || what+="
 Verdict: every file of the release with a source, byte for byte: ${CMP_MATCH} match, ${CMP_DIFF} differ or missing. No source, not verified: ${CMP_NOSRC:-none}."
     notes="${what}"
+    [[ -z "$FOLDER_NOTE" ]] || notes+=$'\n'"${FOLDER_NOTE}"
     [[ -z "$EXTRA" ]] || notes+=$'\n'"${EXTRA}"
     [[ "$VERDICT" != ftbfs ]] || notes+=$'\n'"${DIFF_TEXT}"
     echo
@@ -598,6 +682,7 @@ Verdict: every file of the release with a source, byte for byte: ${CMP_MATCH} ma
     echo "Type: ${APP_TYPE}. appHash is the sha256 of ${ASSET} as published: use this one."
     [[ "$APP_TYPE" != appimage ]] || echo "AppImage: official ${OFF_BIN_HASH}, ours (never publish) ${BUILT_HASH}"
     if [[ -n "$CMP_TABLE" ]]; then echo "----- Files: official release against ours -----"; printf '%s' "$CMP_TABLE"; fi
+    if [[ -n "$FOLDER_NOTE" ]]; then echo "----- Build folder -----"; printf '%s\n' "$FOLDER_NOTE"; fi
     [[ -z "$EXTRA" ]] || printf '%s\n' "$EXTRA"
     echo "----- Source and images -----"
     echo "${REF} ${COMMIT} (${TAG_TYPE:-n/a}); tag and commit signatures: not checked against a key."
@@ -609,6 +694,7 @@ Verdict: every file of the release with a source, byte for byte: ${CMP_MATCH} ma
     echo "Build record: ${BL_NOTE}"
     echo "----- Phase times -----"
     printf '%s' "$PHASE_TIMES"
+    echo "Workspace size: $(du -sh "$W" 2>/dev/null | cut -f1 || true)"
     echo "Logs and lists: $W/out"
     ws_write_yaml "$VERDICT" "$notes" "$APP_HASH"
     [[ "$VERDICT" == reproducible ]] || exit "$WS_EXIT_FAIL"
