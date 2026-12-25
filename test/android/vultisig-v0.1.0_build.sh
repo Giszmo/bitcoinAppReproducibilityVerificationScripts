@@ -246,8 +246,9 @@ def fetch(version):
     raise Invalid(f'The GitHub release v{version} has no APK.')
 
 def package_fields(p):
-    line = next((x for x in output(['aapt', 'dump', 'badging', str(p)]).splitlines() if x.startswith('package: ')), '')
-    return dict(re.findall(r"(\w+)='([^']*)'", line))
+    out = output(['aapt', 'dump', 'badging', str(p)])
+    line = next((x for x in out.splitlines() if x.startswith('package: ')), '')
+    return dict(re.findall(r"(\w+)='([^']*)'", line), sdk=''.join(re.findall(r"^sdkVersion:'(\d+)'$", out, re.M)))
 
 def signer(p, name):
     # Only apksigner's own "DOES NOT VERIFY" means a bad signature; a crash is a tool failure.
@@ -268,7 +269,7 @@ def metadata(p, name):
     if f.get('name') != APP: raise Invalid(f'Wrong package in {name}: {f.get("name")!r}; expected {APP}.')
     if not f.get('versionCode', '').isdigit(): raise Invalid(f'Missing versionCode in {name}.')
     return {'name': name, 'path': str(p), 'split': f.get('split', ''), 'version': f.get('versionName', ''),
-            'code': f['versionCode'], 'signer': signer(p, name), 'hash': sha(p),
+            'code': f['versionCode'], 'sdk': f['sdk'], 'signer': signer(p, name), 'hash': sha(p),
             'abis': sorted({n.split('/')[1] for n in names if n.startswith('lib/') and n.count('/') >= 2})}
 
 def prepare(selected, requested, arch):
@@ -310,6 +311,8 @@ def prepare(selected, requested, arch):
         native = sorted({a for x in items for a in x['abis']})
         if len(abis) != 1 or native != abis or not info['languages'] or not info['densities']:
             raise Invalid(f'Expected base.apk with all its splits: one ABI, density and language. Given: {sorted(filter(None, by))}, native code {native}.')
+    if not base['sdk']: raise Invalid('The base APK names no minSdkVersion.')
+    info['sdk'] = int(base['sdk'])  # Play writes the floor of the variant it served: 32 on Android 12L and later, else the app's own
     if arch and arch not in abis: raise Invalid(f'--arch {arch} does not match the native code in the input: {abis}.')
     info['abis'] = abis
     if not re.fullmatch(r'\d+(\.\d+){1,3}', base['version']): raise Invalid('Unsupported version name: ' + repr(base['version']))
@@ -398,7 +401,7 @@ def build_apks(info):
         print(output(['java', '-cp', '/opt/bundletool.jar', str(W / 'ctx/SetSparse.java'), str(found[0]), str(sparse)]), end='')
         made = []
         for dpi in info['densities']:
-            spec = {'supportedAbis': info['abis'], 'screenDensity': DPIS[dpi], 'sdkVersion': 36, 'supportedLocales': info['languages']}
+            spec = {'supportedAbis': info['abis'], 'screenDensity': DPIS[dpi], 'sdkVersion': info['sdk'], 'supportedLocales': info['languages']}
             (W / f'built/{dpi}.json').write_text(json.dumps(spec) + '\n')
             print('Device spec:', json.dumps(spec))
             made += bundletool(sparse, dpi, f'--device-spec={W}/built/{dpi}.json')
