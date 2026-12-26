@@ -459,7 +459,7 @@ logged "${W}/build.log" "${CTR[@]}" run --name "$BUILD_CTR" --platform "$PLATFOR
   for d in "$s" ~/.pub-cache/git/*/ ~/.cargo/git/checkouts/*/*/; do
     [ ! -e "$d/.git" ] || git -C "$d" ls-files | grep -E "\.(so|a|aar|jar|dll|dylib|lib)$" | sed "s|^|${d%/}/|"
   done > "$o/git-binaries.txt"
-  [ ! -f /ws-buildlock.sh ] || timeout 1800 bash /ws-buildlock.sh --gradle-home ~/.gradle --pub-cache ~/.pub-cache --cargo-home ~/.cargo --src "$s" --out "$o/build-lock" "$@" > "$o/build-lock.log" 2>&1 \
+  [ ! -f /ws-buildlock.sh ] || timeout 1800 bash /ws-buildlock.sh --gradle-home /root/.gradle --pub-cache ~/.pub-cache --cargo-home ~/.cargo --src "$s" --out "$o/build-lock" "$@" > "$o/build-lock.log" 2>&1 \
     || { echo "ws-buildlock failed, exit $?"; rm -f "$o/build-lock/build-lock.json"; }
   exit 0' _ "$BSRC" "$VNAME" "$BUILD_NUM" "${#FORM[@]}" "${FORM[@]}" --app-id "$APP_ID" --version "$VNAME" --platform android --commit "$COMMIT" || rc=$?
 [[ -z "$SPACE0" ]] || ws_info "Disk: $(free_gb) GB free after the build, ${SPACE0} GB before."
