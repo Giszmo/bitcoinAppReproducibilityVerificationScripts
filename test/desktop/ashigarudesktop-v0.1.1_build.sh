@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# ashigarudesktop-v0.1.0_build.sh - Ashigaru Desktop Reproducible Build Verification
+# ashigarudesktop-v0.1.1_build.sh - Ashigaru Desktop Reproducible Build Verification
 # ==============================================================================
-# Version:          v0.1.0
+# Version:          v0.1.1
 # Organization:     WalletScrutiny.com
 # Last modified by: Daniel Andrei R. Garcia
 # Last modified on: 2026-12-26
@@ -24,7 +24,7 @@
 #
 # Steps: 1. get the official Linux x86_64 AppImage and check it against the release's SHA256SUMS;
 # 2. clone the tag in a container; 3. build an Ubuntu 22.04 image like upstream's GitHub runner (same gcc,
-# Rust and Temurin JDK); 4. build the swap engine (Rust and Monero C++) with the tag's own swap-engine/fetch.sh
+# CMake, Rust and Temurin JDK); 4. build the swap engine (Rust and Monero C++) with the tag's own swap-engine/fetch.sh
 # and swap-engine-build-env.sh, at the runner's paths, because some paths end up in the library; 5. build the
 # AppImage around that engine (gradlew packageAppImage); 6. record what the build downloaded in
 # build-lock/build-lock.json (GitLab #1000); 7. compare the AppImages byte for byte (the verdict), then the
@@ -41,11 +41,11 @@ set -euo pipefail
 # Checkout files keep their on-disk mode in the package; use the runner's umask.
 umask 022
 
-SCRIPT_VERSION="v0.1.0"
+SCRIPT_VERSION="v0.1.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1 || true)"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
-echo "Script: ashigarudesktop-v0.1.0_build.sh ${SCRIPT_VERSION} sha256: ${SCRIPT_SHA256}"
+echo "Script: ashigarudesktop-v0.1.1_build.sh ${SCRIPT_VERSION} sha256: ${SCRIPT_SHA256}"
 # ---- WalletScrutiny library (GitLab #1023), pinned by sha256 ------------------
 # Goes in each build script right after its self-hash line, before anything else.
 # Source: WS_LIB_FILE (offline, must match), else the cache, else GitLab by
@@ -110,6 +110,9 @@ RUSTC_SHA256="78b2dd9c6b1fcd2621fa81c611cf5e2d6950690775038b585c64f364422886e0"
 CARGO_SHA256="e5e12be2c7126a7036c8adf573078a28b92611f5767cc9bd0a6f7c83081df103"
 RUSTSTD_SHA256="5f106805ed86ebf8df287039e53a45cf974391ef4d088c2760776b05b8e48b5d"
 RUST_TARGET="x86_64-unknown-linux-gnu"
+# The runner image's own CMake, which configures Monero. The hash is from Kitware's cmake-3.31.6-SHA-256.txt.
+CMAKE_VERSION="3.31.6"
+CMAKE_SHA256="5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf"
 # Temurin as package-platforms.yaml installs it: this exact version line, at the folder setup-java uses.
 JDK_YAML="21.0.13+100000002.0.LTS"
 JDK_NAME="Temurin 21.0.13.1+2"
@@ -298,6 +301,12 @@ RUN printf '%s\n' '#!/bin/sh' 'for i in 1 2 3 4 5 6; do apt-get update && apt-ge
 RUN apt-retry autoconf build-essential pkg-config libtool ccache make cmake gcc g++ git curl lbzip2 gperf \
       automake bison bzip2 file libtool-bin patch perl python3 unzip xz-utils zip desktop-file-utils libglib2.0-0 procps \
  && test "$(dpkg-query -W -f '${Version}' gcc-11)" = "$GCC_PKG" && test "$(dpkg-query -W -f '${Version}' g++-11)" = "$GCC_PKG"
+ARG CMAKE_VERSION
+ARG CMAKE_SHA256
+# In /usr/local/bin like on the runner, ahead of Ubuntu's 3.22.1 in /usr/bin
+RUN curl -fsSL --retry 5 -o /tmp/cmake.tgz "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
+ && echo "${CMAKE_SHA256}  /tmp/cmake.tgz" | sha256sum -c - && tar -xzf /tmp/cmake.tgz --strip-components=1 -C /usr/local && rm /tmp/cmake.tgz \
+ && test "$(cmake --version | head -1)" = "cmake version ${CMAKE_VERSION}"
 ARG RUST_VERSION
 ARG RUST_DIST
 ARG RUST_TARGET
@@ -330,7 +339,7 @@ RUN apt-retry squashfs-tools
 DOCKEREOF
 
 BARGS=()
-for a in BASE_IMAGE APT_SNAPSHOT GCC_PKG RUST_VERSION RUST_DIST RUST_TARGET RUSTC_SHA256 CARGO_SHA256 RUSTSTD_SHA256 JDK_URL JDK_SHA256 JDK_DIR; do
+for a in BASE_IMAGE APT_SNAPSHOT GCC_PKG CMAKE_VERSION CMAKE_SHA256 RUST_VERSION RUST_DIST RUST_TARGET RUSTC_SHA256 CARGO_SHA256 RUSTSTD_SHA256 JDK_URL JDK_SHA256 JDK_DIR; do
     BARGS+=(--build-arg "$a=${!a}")
 done
 BARGS+=(--build-arg "RUID=$(id -u)" --build-arg "RGID=$(id -g)" --platform linux/amd64)
@@ -428,13 +437,21 @@ cd /w; OFF="/w/$PKG_NAME"; BLT="/w/built/$PKG_NAME"; D=/w/comparison-detail.txt;
 h() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 OH=$(h "$OFF"); BH=$(h "$BLT")
 printf '%s\n' "official sha256: $OH ($(stat -c %s "$OFF") bytes)" "rebuilt  sha256: $BH ($(stat -c %s "$BLT") bytes)" | tee "$D"
-V=not_reproducible; [[ "$OH" == "$BH" ]] && V=reproducible
+V=not_reproducible; [[ -n "$OH" && "$OH" == "$BH" ]] && V=reproducible
 O=/w/ex/official; B=/w/ex/built; mkdir -p /w/ex; : > "$L"; : > "$N"
 # An AppImage is an ELF runtime with a SquashFS behind it
 offset() { readelf -h "$1" 2>/dev/null | awk '/Start of section headers/ {o=$5} /Size of section headers/ {s=$5} /Number of section headers/ {n=$5} END {print o + s * n}'; }
+# appimagetool stores a 16-byte checksum of the packed files in the runtime (section .digest_md5). It is set to zero
+# here, so that the ready-made program itself is compared and listed, not a number that follows the file times.
+zero_digest() {  # runtime
+    local o="" s=""
+    read -r o s < <(readelf -S -W "$1" 2>/dev/null | sed 's/^ *\[ *[0-9]*\] *//' | awk '$1 == ".digest_md5" {print $4, $5}')
+    [[ -n "$o" && -n "$s" ]] || return 0
+    dd if=/dev/zero of="$1" bs=1 seek=$((16#$o)) count=$((16#$s)) conv=notrunc status=none
+}
 unpack() {  # file dir
     local at; at=$(offset "$1"); [[ "$at" -gt 0 ]] || return 1
-    head -c "$at" "$1" > "$2.runtime" && unsquashfs -no-xattrs -q -n -o "$at" -d "$2" "$1" > /dev/null \
+    head -c "$at" "$1" > "$2.runtime" && zero_digest "$2.runtime" && unsquashfs -no-xattrs -q -n -o "$at" -d "$2" "$1" > /dev/null \
         && jimage extract --dir "$2-modules" "$2/usr/lib/runtime/lib/modules" \
         && unsquashfs -s -o "$at" "$1" | grep -E 'Creation|Compression|Block size|inodes' > "$2.superblock"
 }
@@ -446,7 +463,7 @@ if unpack "$OFF" "$O" && unpack "$BLT" "$B"; then
     lst() { ( cd "$1" && find . -printf '%y %m %p -> %l\n' | sort -k3 ); }
     MO=$(diff <(lst official) <(lst built) | tee /w/diff_modes.txt | grep -c '^[<>]')
     RT=differs; cmp -s official.runtime built.runtime && RT=identical
-    INNER="Files inside: ${T} of $(find official -type f | wc -l) differ. In the Java image (usr/lib/runtime/lib/modules) ${M} of $(find official-modules -type f | wc -l) files differ. File type/mode/name lines differing: ${MO}. AppImage runtime: ${RT}."
+    INNER="Files inside: ${T} of $(find official -type f | wc -l) differ. In the Java image (usr/lib/runtime/lib/modules) ${M} of $(find official-modules -type f | wc -l) files differ. File type/mode/name lines differing: ${MO}. AppImage runtime, without its checksum of the packed files: ${RT}."
     if [[ "$V" != reproducible && "$T$M$MO$RT" == 000identical ]]; then
         INNER="${INNER} So every file inside is identical; only SquashFS metadata, such as file times, differs ($(cmp -l "$OFF" "$BLT" 2>/dev/null | wc -l) bytes)."
     fi
@@ -467,7 +484,7 @@ if unpack "$OFF" "$O" && unpack "$BLT" "$B"; then
         print "$p\n" if $fat || $b =~ /^(\x7fELF|MZ|\xcf\xfa\xed\xfe|\xce\xfa\xed\xfe|!<arch>)/ || $p =~ /\.jar$/ || $p =~ /kmp\.tor\.resource.*\.gz$/;' | sort
     } | while IFS= read -r p; do
         case "$p" in
-            official.runtime) o="AppImage runtime (inside appimagetool)" ;;
+            official.runtime) o="AppImage runtime (inside appimagetool; checksum field zeroed)" ;;
             official-modules/javafx.*) o="JavaFX (Maven)" ;;
             *kmp.tor.resource*) o="Tor (kmp-tor, Maven)" ;;
             *sparrowwallet.drongo/native/*) o="libsecp256k1 (committed in the source)" ;;
@@ -495,15 +512,17 @@ ws_ctr run --platform linux/amd64 $(ws_user_flags) --name "$CMP" -e PKG_NAME="$P
 VERDICT="$(cat "${WS_WORKDIR}/cmp-verdict.txt")"
 ws_diff_preview "${WS_WORKDIR}/files-differing.txt"
 NR="${WS_WORKDIR}/not-rebuilt.txt"
+NRN="$(grep -c . "$NR" || true) ready-made compiled files inside the AppImage (full list with sha256 in the log)"
+[[ -s "$NR" ]] || NRN="the ready-made compiled files inside the AppImage (list not made: an AppImage could not be unpacked)"
 ws_section "Not rebuilt: $(grep -c . "$NR" || true) ready-made files in the official AppImage (sha256 | origin | ours | path)"
 cat "$NR"
 ws_info "Full comparison: ${WS_WORKDIR}/comparison-detail.txt | not rebuilt: ${NR} | Monero source archives: ${WS_WORKDIR}/built/monero-depends-sources.txt"
 
 # The notes name the main ones; the other Java runtime files are one count.
 MAIN="$(grep -vE '\| Java runtime \(Temurin\) \|' "$NR" || true; grep -E '/(libjvm\.so|libapplauncher\.so|bin/Ashigaru|bin/java)$' "$NR" || true)"
-NOTES="Ashigaru Desktop ${TAG} ${BTYPE} (${ARCH}), built from ${COMMIT} on Ubuntu 22.04 with ${JDK_NAME}, Rust ${RUST_VERSION} and gcc ${GCC_PKG}; verdict is the whole-file sha256 of ${PKG_NAME} (ABS C12).
+NOTES="Ashigaru Desktop ${TAG} ${BTYPE} (${ARCH}), built from ${COMMIT} on Ubuntu 22.04 with ${JDK_NAME}, Rust ${RUST_VERSION}, gcc ${GCC_PKG} and CMake ${CMAKE_VERSION}; verdict is the whole-file sha256 of ${PKG_NAME} (ABS C12).
 $(cat "${WS_WORKDIR}/cmp-notes.txt")
-Not rebuilt: $(grep -c . "$NR" || true) ready-made compiled files inside the AppImage (full list with sha256 in the log), plus the Java libraries from Maven, Rust's own standard library (linked into the engine) and appimagetool (build tool). The main ones:
+Not rebuilt: ${NRN}, plus the Java libraries from Maven, Rust's own standard library (linked into the engine) and appimagetool (build tool). The main ones:
 ${MAIN}
 Upstream's test and lint steps (cargo test, cargo clippy, Gradle tests) were not run here.
 ${WRAP_NOTE}
