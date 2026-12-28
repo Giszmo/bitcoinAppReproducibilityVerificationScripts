@@ -232,6 +232,9 @@ SRC="${WS_WORKDIR}/src" GH="${WS_WORKDIR}/gradle-home" KH="${WS_WORKDIR}/konan-h
 mkdir -p "$GH" "$KH"
 ws_git_checkout "$GIT_IMAGE" "$REPO_URL" "$TAG" "$SRC"
 COMMIT="$WS_COMMIT" TAG_TYPE="$WS_TAG_TYPE"
+# The official jar holds its resource file as rw-rw-r--: the release manager's checkout was made with umask 002.
+# Ours comes from the git image with 022, and Gradle copies a file's mode into the jar.
+chmod -R g+w -- "$SRC"
 
 grep -qE "^version=${VERSION//./\\.}\$" "${SRC}/gradle.properties" 2>/dev/null \
     || ws_no_verdict "${TAG}'s gradle.properties does not say version=${VERSION}"
@@ -326,7 +329,10 @@ CTR="phoenixd-build-${WS_RUN_ID}"; ws_track_container "$CTR"
         ./gradlew --no-daemon --console=plain "$1"' sh "$TASK" 2>&1 | tee "$GLOG" || exit 1 ) &
 if ! wait "$!"; then
     # ftbfs only when the log shows a compiler error in the source, else no verdict (#1036)
-    KIND="$(ws_gradle_failure_kind "$GLOG")"
+    # Kotlin/Native reports a failed linker or C compiler as "e: /path/tool invocation reported errors". A killed
+    # linker prints that too, so the line is no compiler error in the source: left out before the log is classified.
+    grep -vE '^e: /[^ ]+ invocation reported errors' "$GLOG" > "${GLOG}.cls" || true
+    KIND="$(ws_gradle_failure_kind "${GLOG}.cls")"
     [[ "$KIND" == source ]] || ws_no_verdict "Gradle build failed (${KIND}); see $GLOG"
     finish ftbfs "phoenixd ${TAG} ${BTYPE}: ${TASK} failed with a compiler error in the source. See gradle.log." "Gradle build failed: compiler error"
 fi
