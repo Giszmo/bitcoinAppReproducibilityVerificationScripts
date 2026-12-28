@@ -114,7 +114,7 @@ RUSTUP_SHA256="b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
 # Packages from release.yml "Linux build dependencies"; git, python3, curl and ca-certificates
 # are on the runner image already and are needed here for the checkout and the resolvers.
 # rpm2cpio, cpio and squashfs-tools only unpack packages for the comparison.
-APT_PACKAGES="build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf curl wget file git ca-certificates python3 xz-utils rpm2cpio cpio squashfs-tools"
+APT_PACKAGES="build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf curl wget file git ca-certificates python3 xz-utils zstd rpm2cpio cpio squashfs-tools"
 
 # ws-buildlock 0.5.0 (GitLab #1000), pinned like the library
 BUILDLOCK_REV="d2bf8a242fd9cc7a3d050d8060c191f04ad31ae8"
@@ -259,7 +259,7 @@ printf '  %-30s %s  %s bytes\n' "$OFFICIAL_NAME" "$app_hash" "$(stat -c%s "${DL_
 # BUILD IMAGE -------------------------------------------------------------------
 # Version and timing from the official package and GitHub, in a small helper image.
 banner "PHASE 1: VERSION AND RELEASE-RUN TIME"
-printf 'FROM %s\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 python3-yaml binutils ca-certificates >/dev/null\n' \
+printf 'FROM %s\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 python3-yaml binutils zstd ca-certificates >/dev/null\n' \
     "$UBUNTU_IMAGE" > "$ctx/Containerfile.helper"
 # No cache: with several types at the same time, one run's cleanup could remove layers another still uses.
 bg ws_ctr build --no-cache -t "$HELPER" -f "$ctx/Containerfile.helper" "$ctx" > "${LOG_DIR}/helper-image.log" 2>&1 \
@@ -573,8 +573,8 @@ case "$build_rc" in
     20|21) nov "toolchain or tauri-cli ${TAURI_CLI} install failed (exit ${build_rc})" ;;
     30)
         # ftbfs only when rustc rejects the source; linker, network, disk and memory trouble is no verdict.
-        if grep -qE '^error(\[E[0-9]+\])?: ' "${LOG_DIR}/tauri-build.log" && grep -q '^error: could not compile' "${LOG_DIR}/tauri-build.log" \
-           && ! grep -qiE 'linking with|linker|failed to (download|fetch|get)|network|could not resolve|timed out|No space left|Killed|signal: |out of memory|cannot allocate|internal compiler error|failed to run custom build' "${LOG_DIR}/tauri-build.log"; then
+        if grep -A1 -E '^error(\[E[0-9]+\])?: ' "${LOG_DIR}/tauri-build.log" | grep -E '^ *--> ' >/dev/null && grep -q '^error: could not compile' "${LOG_DIR}/tauri-build.log" \
+           && ! grep -qiE 'linking with|linker|failed to (download|fetch|get)|network|could not resolve|timed out|No space left|Killed|signal: |out of memory|cannot allocate|internal compiler error|failed to run custom build|os error' "${LOG_DIR}/tauri-build.log"; then
             [[ -z "$LIVE" ]] || nov "compiler error, but with current Ubuntu packages, which may be the cause"
             ftbfs "cargo tauri build failed with a compiler error" "cargo tauri build of ${TAG} (${commit}) failed with a compiler error on ubuntu 22.04 (apt from ${APT_TEXT}), Rust ${toolchain}, tauri-cli ${TAURI_CLI}. See the build log."
         fi
