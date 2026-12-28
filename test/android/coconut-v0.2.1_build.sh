@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# coconut-v0.2.0_build.sh - Coconut Wallet (onl.coconut.wallet) Android reproducible build verification
-# Version:          v0.2.0
+# coconut-v0.2.1_build.sh - Coconut Wallet (onl.coconut.wallet) Android reproducible build verification
+# Version:          v0.2.1
 # Last modified by: Claude Opus 5.6 for Danny Garcia
-# Last modified on: 2026-12-26
+# Last modified on: 2026-12-28
 # Organization:     WalletScrutiny.com
 # App ID:           onl.coconut.wallet
 # Project:          https://github.com/noncelab/coconut_wallet
@@ -12,14 +12,15 @@
 #   the tag's commit (upstream has no lock files); run upstream's release lane (android/fastlane/Fastfile)
 #   in the folder the official libraries name; render with bundletool; compare every ZIP entry.
 #   Library ws-rb-core (#1023); build-lock.json (#1000).
-#   The three .env files are not public: they come from the official APK and are never shown.
+#   Not public: the .env files, taken from the official APK, and google-services.json, made from its mainnet.env.
+#   Their values are never shown, and a match says nothing about them.
 #   WS_KEEP=1 keeps images, containers and sources. WS_MIN_FREE_GB: free GB asked for (default 50).
 # Changelog: script-notes/android/onl.coconut.wallet/changelog.md
 # Exit: 0 reproducible; 1 not reproducible or no verdict; 2 invalid input or no library. A failed build is no
 #   verdict: without upstream lock files, the cause can be a package version this script chose.
 
-SCRIPT_NAME="coconut-v0.2.0_build.sh"
-SCRIPT_VERSION="v0.2.0"
+SCRIPT_NAME="coconut-v0.2.1_build.sh"
+SCRIPT_VERSION="v0.2.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -258,7 +259,7 @@ SIG = re.compile(r'META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))')
 MF, ARSC = 'AndroidManifest.xml', 'resources.arsc'
 OURS = re.compile(r'lib(app|gojni|trezor_bridge|bark_ffi_dart|payjoin_ffi_wrapper|dartjni)\.so')
 MADE = re.compile(r'lib(flutter|realm_dart|barhopper_v3|datastore_shared_counter|jnidispatch|image_processing_util_jni|surface_util_jni|c\+\+_shared)\.so')
-TOOLS = [rb'\bgo1\.[0-9]+(?:\.[0-9]+)?(?![0-9.])', rb'rustc version [0-9]+\.[0-9]+\.[0-9]+', rb'clang version [0-9.]+', rb'LLD [0-9.]+', rb'[0-9]+\.[0-9]+\.[0-9]+(?= \(stable\))']
+TOOLS = [rb'\bgo1\.[0-9]+(?:\.[0-9]+)?(?![0-9.])', rb'rustc version [0-9]+\.[0-9]+\.[0-9]+', rb'(?:Android \([^()\0]+\) )?clang version [0-9.]+', rb'LLD [0-9.]+', rb'[0-9]+\.[0-9]+\.[0-9]+(?= \(stable\))']
 def sha(f):
     h = hashlib.sha256()
     while c := f.read(1 << 20): h.update(c)
@@ -357,7 +358,7 @@ for i, ((off, bui, lab), (a, b, ho, hb)) in enumerate(zip(pairs, json.load(open(
         elif k == 'stamp-cert-sha256' and k not in b and a[k][1] == 32: why = 'Google Play SourceStamp, 32 bytes, official only'
         elif both and k == ARSC:
             d = res_diff(do, db); rd.writelines(f'{lab}: {x}\n' for x in d)
-            if not d: why = 'binary-only; the decoded res/ trees are identical'
+            if not d and moved(do) == moved(db): why = 'binary-only; the decoded res/ trees are identical'
         elif both and k == MF:
             (mo, np), (mb, _), yo, yb = manifest(do, True), manifest(db, False), moved(do), moved(db)
             if np and mo == mb and yo and yo == yb: why = f'{np} Google Play labels only: stamp.source, stamp.type or derived.apk.id'
@@ -480,10 +481,9 @@ logged "${W}/image.log" "${CTR[@]}" build "${bargs[@]}" -f "${W}/tools/Container
 NDK_VERSION="$(sed -n 's/^NDK: \([0-9.]*\).*/\1/p' "${W}/image.log" | head -n1)"
 
 cat > "${W}/tools/deps.py" <<'EOP'
-# Upstream commits no lock files. serve CUT: pub.dev and crates.io package lists without versions published
-# after CUT. seed: pubspec.lock from upstream's own package list. check: how many of those versions were kept.
+# Upstream commits no lock files. deps.py CUT: pub.dev and crates.io package lists without versions published
+# after CUT.
 import http.server, json, re, sys, time, urllib.error, urllib.request
-LIST = 'lib/oss_licenses.dart'
 def get(u):
     for t in range(4):
         try:
@@ -496,7 +496,7 @@ def get(u):
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
-        p, cut = self.path, sys.argv[2]; crates = p.startswith('/cargo/')
+        p, cut = self.path, sys.argv[1]; crates = p.startswith('/cargo/')
         c, d = get('https://index.crates.io' + p[6:] if crates else 'https://pub.dev' + p)
         if c == 200 and crates and p != '/cargo/config.json':  # lines without a date stay in
             d = b'\n'.join(l for l in d.splitlines() if l and json.loads(l).get('pubtime', '')[:19] <= cut)
@@ -507,20 +507,7 @@ class H(http.server.BaseHTTPRequestHandler):
             d = json.dumps(j).encode() if j['versions'] else b''
         if c == 200 and not d: c = 404
         self.send_response(c); self.send_header('Content-Length', str(len(d))); self.end_headers(); self.wfile.write(d)
-def listed():
-    try: s = open(LIST, encoding='utf-8').read()
-    except FileNotFoundError: return {}
-    return {m[1]: m[2] for m in re.finditer(r"\n  name: '([^']+)',.*?\n  version: '([^']+)',(.*?)\n\);", s, re.S) if 'isSdk: true' not in m[3]}
-m = sys.argv[1]
-if m == 'serve': http.server.ThreadingHTTPServer(('127.0.0.1', 8099), H).serve_forever()
-elif m == 'seed':
-    with open('pubspec.lock', 'w') as f:
-        f.write('packages:\n')
-        for n, v in listed().items(): f.write(f'  {n}:\n    dependency: transitive\n    description:\n      name: {n}\n      url: "http://127.0.0.1:8099"\n    source: hosted\n    version: "{v}"\n')
-else:
-    now = dict(re.findall(r'^  (\S+):\n(?:    .*\n)*?    source: hosted\n    version: "([^"]+)"', open('pubspec.lock').read(), re.M)); l = listed()
-    diff = [f'{n} {l[n]} -> {now[n]}' for n in sorted(l) if n in now and now[n] != l[n]]
-    print(f'{len(now)} packages from pub.dev: {sum(now.get(n) == v for n, v in l.items())} as in upstream\'s {LIST}, {len(set(now) - set(l))} not listed there, {len(diff)} in another version{": " if diff else ""}{", ".join(diff)}.')
+http.server.ThreadingHTTPServer(('127.0.0.1', 8099), H).serve_forever()
 EOP
 cat > "${W}/tools/build.sh" <<'EOP'
 # build.sh FOLDER VERSION CODE CUT BUILDLOCK-ARGS: exit 71 = a step before the compile failed.
@@ -530,14 +517,16 @@ die() { echo "Stopped: $*"; exit 71; }
 retry() { local i; for i in 1 2 3; do "$@" && return 0; sleep $((i * 10)); done; return 1; }
 mkdir -p "${s%/*}" && cp -r --no-preserve=ownership --preserve=mode,links,timestamps /src "$s" && cp /env/*.env "$s/" && cd "$s" || die "source copy"
 make -n gomobile-android trezor-android > /dev/null || die "Makefile does not parse"
+e() { sed -n "s/^FIREBASE_$1=//p" mainnet.env | tr -d '\r' | grep .; }
+n="$(e MESSAGING_SENDER_ID)" && p="$(e PROJECT_ID)" && u="$(e STORAGE_BUCKET)" && i="$(e APP_ID_ANDROID)" && k="$(e API_KEY_ANDROID)" || die "mainnet.env lacks Firebase values"
+printf '{"project_info":{"project_number":"%s","project_id":"%s","storage_bucket":"%s"},"client":[{"client_info":{"mobilesdk_app_id":"%s","android_client_info":{"package_name":"onl.coconut.wallet"}},"api_key":[{"current_key":"%s"}]}],"configuration_version":"1"}' \
+  "$n" "$p" "$u" "$i" "$k" > android/app/google-services.json && export REQUIRE_GOOGLE_SERVICES=true || die "google-services.json"
 echo "== Package versions as of $cut UTC"
-python3 /t/deps.py serve "$cut" & px=$!
+python3 /t/deps.py "$cut" & px=$!
 retry curl -fsS -o /dev/null http://127.0.0.1:8099/cargo/config.json || die "package list server"
 if [ ! -f pubspec.lock ]; then
-  python3 /t/deps.py seed || die "upstream's package list"
   PUB_CACHE=/tmp/pc PUB_HOSTED_URL=http://127.0.0.1:8099 retry flutter pub get || die "Dart package versions"
   sed -i 's#http://127\.0\.0\.1:8099#https://pub.dev#' pubspec.lock; rm -rf /tmp/pc .dart_tool
-  python3 /t/deps.py check | tee "$o/versions.txt"
 fi
 retry flutter pub get --enforce-lockfile || die "Dart packages"
 # Plugins built from Rust source each name their own Rust version.
@@ -571,6 +560,8 @@ flutter build appbundle --flavor mainnet --release --dart-define=USE_FIREBASE=tr
   || { echo "ws-buildlock failed, exit $?"; rm -f "$o/build-lock/build-lock.json"; }
 exit 0
 EOP
+ENV_NOTE="Not public: the three .env files, taken from the official APK, and google-services.json (Firebase settings), made from the APK's mainnet.env. A match says nothing about these values."
+MAC_NOTE=""; [[ "$BSRC" != /Users/* ]] || MAC_NOTE=" The official app was built on a Mac, this build on Linux: Rust, Go and Dart libraries can differ for that reason alone."
 RECIPE="android/fastlane/Fastfile, lane release_android_mainnet"
 ws_section "BUILD (${RECIPE})"
 ws_track_container "$BUILD_CTR"
@@ -581,7 +572,7 @@ logged "${W}/build.log" "${CTR[@]}" run --name "$BUILD_CTR" --platform "$PLATFOR
 TOOLS_USED="Flutter ${FLUTTER_VERSION}, NDK ${NDK_VERSION}, Go ${GO_VERSION}, Rust ${RUST_VERSION} for the Trezor library"
 ws_ctr cp "${BUILD_CTR}:/tmp/ws-out/." "${W}/" || ws_warn "Could not copy the build record out of the build container."
 line() { paste -sd' ' "${W}/$1" 2>/dev/null || true; }
-VER_NOTE="Upstream publishes no lock files: package versions are inferred, the newest as of the commit time, Dart ones starting from upstream's own list. $(line versions.txt)"
+VER_NOTE="Upstream publishes no lock files: package versions are inferred, the newest as of the commit time."
 GO_NOTE="$(line go-replace.txt)"; GO_NOTE="Go module ${GO_NOTE:-replacements: none}."
 [[ "$rc" -eq 0 ]] || nov "The build failed (exit ${rc}; 71 = a step before the compile; see ${W}/build.log)."
 BUILT="${W}/built/${OUT##*/}"
@@ -599,11 +590,11 @@ else
   [[ ! -e "$BL" ]] || mv -f -- "$BL" "${BL%.json}.incomplete.json"
   LOCK_NOTE="No usable build-lock.json for this run (${n_gra} Gradle, ${n_pub} Dart, ${n_car} Rust rows)."
 fi
-ws_info "$LOCK_NOTE"; ws_info "$VER_NOTE"
+ws_info "$LOCK_NOTE"; ws_info "$VER_NOTE"; [[ -z "$MAC_NOTE" ]] || ws_info "${MAC_NOTE# }"
 C11="Repo and packages not searched for committed compiled files."
 [[ ! -f "${W}/binaries.txt" ]] || C11="Committed compiled files in the repo, its Git packages and coconut_* packages: $(sed "s#^${BSRC}/##" "${W}/binaries.txt" | paste -sd' ' - | grep . || echo none)."
 [[ ! -s "${W}/changed.txt" ]] || C11+=" Upstream's own generators and formatter rewrote $(grep -c . "${W}/changed.txt") committed file(s)."
-ws_info "$C11"
+ws_info "$C11"; ws_info "$ENV_NOTE"
 a="$(grep -nwm3 SKIP "${W}/build.log" | cut -c1-160 | paste -sd';' - || true)"
 [[ -z "$a" ]] || ws_warn "The build log says SKIP: ${a}"
 
@@ -660,7 +651,7 @@ d=""
 for i in "${!LABELS[@]}"; do d+="${LABELS[$i]}: ${NCOUNT[$i]} differing entr(ies)"$'\n'; done
 [[ "$COUNTED" -eq 0 ]] || d+=$'\n'"First 5 of ${COUNTED} differing entries (all: ${W}/cmp/counted.txt):"$'\n'"$(head -n5 "${W}/cmp/counted.txt" | sed 's/^/  /')"$'\n'
 d+=$'\n'"Accepted differences, not in the verdict: $(grep -c . "${W}/cmp/accepted.txt" || true) (${W}/cmp/accepted.txt)"$'\n'
-d+=$'\n'"Tag and signatures:"$'\n'"$(cat "${W}/tag.txt")"$'\n\n'"${GO_NOTE}"
+d+=$'\n'"Tag and signatures:"$'\n'"$(cat "${W}/tag.txt")"$'\n\n'"${GO_NOTE}"$'\n\n'"${ENV_NOTE}"
 echo ""
 ws_results_block "$APP_ID" "${SIGNER:-unknown}" "$VNAME" "$VCODE" "$verdict" "$APP_HASH" "$COMMIT" "$d"
 echo ""
@@ -669,9 +660,9 @@ for i in "${!LABELS[@]}"; do echo "  ${LABELS[$i]}: official ${OFF_HASH[$i]} (${
 [[ -z "$BUILD_LOCK_FILE" ]] || echo "build-lock.json (attach as output file): ${BUILD_LOCK_FILE}"
 echo "Workspace: ${W}"
 ws_write_yaml "$verdict" "${APP_NAME} ${VNAME} (${VCODE}), Google Play split set (${n} APKs, ${ABIS}), vs commit ${COMMIT} (${TAG}).${TAG_NOTE:+ ${TAG_NOTE}}
-Build: ${RECIPE}, after pre_deploy's generators. ${TOOLS_USED}; folder ${BSRC}; throwaway key.${TOOL_NOTE:+ ${TOOL_NOTE}}
+Build: ${RECIPE}, after pre_deploy's generators. ${TOOLS_USED}; folder ${BSRC}; throwaway key.${MAC_NOTE}${TOOL_NOTE:+ ${TOOL_NOTE}}
 ${VER_NOTE} ${GO_NOTE}
-Not public: the .env files (taken from the official APK) and google-services.json (missing here). ${DATE_NOTE}
+${ENV_NOTE} ${DATE_NOTE}
 Compared: splits rendered with bundletool ${BUNDLETOOL_VERSION} (${dens}, SDK ${TSDK}, languages ${langs:-\"en-US\"}), paired by split attribute. Every ZIP entry's content counts, not ZIP order, compression, times or the APK signing block. Set aside: root META-INF signing files, Play's 32-byte SourceStamp and three manifest labels, and resources.arsc when the decoded res/ trees are identical.
 Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -eq 0 ]] || echo ": $(head -n5 "${W}/cmp/counted.txt" | paste -sd';' -)"). Set aside: $(grep -c . "${W}/cmp/accepted.txt" || true).
 ${PIP_NOTE} Compilers that differ: $(head -n6 "${W}/cmp/tools.txt" | paste -sd'|' - | grep . || echo none). Rust packages that differ: $(head -n6 "${W}/cmp/crates.txt" | cut -c1-300 | paste -sd'|' - | grep . || echo none).
