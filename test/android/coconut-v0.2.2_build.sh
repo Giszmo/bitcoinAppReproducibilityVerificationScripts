@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# coconut-v0.2.1_build.sh - Coconut Wallet (onl.coconut.wallet) Android reproducible build verification
-# Version:          v0.2.1
+# coconut-v0.2.2_build.sh - Coconut Wallet (onl.coconut.wallet) Android reproducible build verification
+# Version:          v0.2.2
 # Last modified by: Claude Opus 5.6 for Danny Garcia
 # Last modified on: 2026-12-28
 # Organization:     WalletScrutiny.com
@@ -19,8 +19,8 @@
 # Exit: 0 reproducible; 1 not reproducible or no verdict; 2 invalid input or no library. A failed build is no
 #   verdict: without upstream lock files, the cause can be a package version this script chose.
 
-SCRIPT_NAME="coconut-v0.2.1_build.sh"
-SCRIPT_VERSION="v0.2.1"
+SCRIPT_NAME="coconut-v0.2.2_build.sh"
+SCRIPT_VERSION="v0.2.2"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -561,7 +561,6 @@ flutter build appbundle --flavor mainnet --release --dart-define=USE_FIREBASE=tr
 exit 0
 EOP
 ENV_NOTE="Not public: the three .env files, taken from the official APK, and google-services.json (Firebase settings), made from the APK's mainnet.env. A match says nothing about these values."
-MAC_NOTE=""; [[ "$BSRC" != /Users/* ]] || MAC_NOTE=" The official app was built on a Mac, this build on Linux: Rust, Go and Dart libraries can differ for that reason alone."
 RECIPE="android/fastlane/Fastfile, lane release_android_mainnet"
 ws_section "BUILD (${RECIPE})"
 ws_track_container "$BUILD_CTR"
@@ -590,7 +589,7 @@ else
   [[ ! -e "$BL" ]] || mv -f -- "$BL" "${BL%.json}.incomplete.json"
   LOCK_NOTE="No usable build-lock.json for this run (${n_gra} Gradle, ${n_pub} Dart, ${n_car} Rust rows)."
 fi
-ws_info "$LOCK_NOTE"; ws_info "$VER_NOTE"; [[ -z "$MAC_NOTE" ]] || ws_info "${MAC_NOTE# }"
+ws_info "$LOCK_NOTE"; ws_info "$VER_NOTE"
 C11="Repo and packages not searched for committed compiled files."
 [[ ! -f "${W}/binaries.txt" ]] || C11="Committed compiled files in the repo, its Git packages and coconut_* packages: $(sed "s#^${BSRC}/##" "${W}/binaries.txt" | paste -sd' ' - | grep . || echo none)."
 [[ ! -s "${W}/changed.txt" ]] || C11+=" Upstream's own generators and formatter rewrote $(grep -c . "${W}/changed.txt") committed file(s)."
@@ -644,6 +643,8 @@ made="$(grep 'ready-made' "${W}/cmp/native.txt" | awk '{print $1 " " $2 " (" $NF
 other="$(grep -v 'ready-made' "${W}/cmp/native.txt" | sed -E 's/^([^ ]+) [0-9a-f]+ /\1: /' | paste -sd';' - || true)"
 PIP_NOTE="Google's PairIP code, $(cat "${W}/cmp/pairip.txt")."
 ws_info "$PIP_NOTE"
+MAC_NOTE=""; [[ "$COUNTED" -eq 0 || "$BSRC" != /Users/* ]] || MAC_NOTE=" The official app was built on a Mac. That may be one cause of the differences, not proven."
+[[ -z "$MAC_NOTE" ]] || ws_info "${MAC_NOTE# }"
 ws_section "RESULT"
 if [[ "$COUNTED" -eq 0 ]]; then verdict=reproducible; ws_ok "VERDICT: REPRODUCIBLE"
 else verdict=not_reproducible; ws_warn "VERDICT: NOT REPRODUCIBLE (${COUNTED} differing entries)"; fi
