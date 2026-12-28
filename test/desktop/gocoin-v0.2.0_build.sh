@@ -306,9 +306,13 @@ RUN groupadd -o -g "$RGID" bi && useradd -o -u "$RUID" -g bi -m -d /home/bi -s /
 DOCKEREOF
 IMAGE="gocoin-build:${WS_RUN_ID}"; ws_track_image "$IMAGE"
 ws_section "Build image (ubuntu:26.04, pinned; packages of ${SNAPSHOT})"
-bg ws_ctr build --no-cache --platform linux/amd64 --build-arg "BASE_IMAGE=${BASE_IMAGE}" --build-arg "SUITE=${SUITE}" \
-    --build-arg "SNAPSHOT=${SNAPSHOT}" --build-arg "PKGS=${PKGS}" --build-arg "RUID=$(id -u)" --build-arg "RGID=$(id -g)" \
-    -t "$IMAGE" "${WS_WORKDIR}/ctx" > "${WS_WORKDIR}/image.log" 2>&1 \
+# The log redirect sits inside the function: a stop must print its last lines on the terminal, not into image.log
+image_build() {
+    ws_ctr build --no-cache --platform linux/amd64 --build-arg "BASE_IMAGE=${BASE_IMAGE}" --build-arg "SUITE=${SUITE}" \
+        --build-arg "SNAPSHOT=${SNAPSHOT}" --build-arg "PKGS=${PKGS}" --build-arg "RUID=$(id -u)" --build-arg "RGID=$(id -g)" \
+        -t "$IMAGE" "${WS_WORKDIR}/ctx" > "${WS_WORKDIR}/image.log" 2>&1
+}
+bg image_build \
     || { tail -n 15 "${WS_WORKDIR}/image.log"; ws_no_verdict "build image failed (no source was compiled); see image.log"; }
 # shellcheck disable=SC2207
 UF=(--platform linux/amd64 $(ws_user_flags) -e HOME=/home/bi -e USER=bi -v "$WS_WORKDIR":/w)
@@ -576,7 +580,7 @@ if ! cmp -s "$O/$ARC" "$M/$ARC"; then
 fi
 diff -r "$O/www" "$M/www" > $X/www-folder.diff && say "www folder: identical to the source." || say "www folder: differs (out/www-folder.diff)."
 if [[ "$V" != reproducible ]]; then lists "Archive" "$OFF" "$BLT" archive; fi
-if [[ "$V" != reproducible && "$np" == 3 && "$(cat $X/files-differing.txt)" == "differs: $ARC" && ! -s $X/www-archive.diff ]]; then
+if [[ "$V" != reproducible && "$np" == 3 && "$(cat $X/files-differing.txt)" == "differs: $ARC" && -e $X/www-archive.diff && ! -s $X/www-archive.diff ]]; then
     say "All 3 programs are identical, and so is every other file except ${ARC}, which has the same contents. Only the packing of the archives differs."
 fi
 echo "$np" > $X/programs-identical.txt
