@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# icebox-v0.2.1_build.sh - Icebox (Frostsnap desktop wallet) Linux deb, rpm and AppImage verification
-# Version:          v0.2.1
+# icebox-v0.3.0_build.sh - Icebox (Frostsnap desktop wallet) Linux deb, rpm and AppImage verification
+# Version:          v0.3.0
 # Last modified by: Claude Code for Danny
-# Last modified on: 2026-11-30
+# Last modified on: 2026-12-28
 # Organization:     WalletScrutiny.com
 # Project:          https://github.com/amisatoshi/icebox
 # Host deps: podman or docker, curl.
@@ -14,12 +14,18 @@
 #   Icebox-<v>-1.x86_64.rpm, appimage: Icebox_<v>_amd64.AppImage; --binary, or the GitHub release checked against
 #   the release's SHA256SUMS) and rebuilds it from the tag the way .github/workflows/release.yml
 #   does on its ubuntu-22.04 runner: same apt packages (snapshot.ubuntu.com at the time the
-#   official release run started), the Rust toolchain from rust-toolchain.toml, the tauri-cli 2.x
-#   that `cargo install tauri-cli --version "^2" --locked` resolved at that time, and the runner's
+#   official release run started), the Rust toolchain from rust-toolchain.toml, the tauri-cli that
+#   release.yml pins (or, for a range like "^2", the newest one at that time), and the runner's
 #   paths (/home/runner/.cargo, /home/runner/work/icebox/icebox), which end up in the binary.
+# - release.yml is read at the tag. Its own steps after the build (a repack of the .deb, collecting
+#   the files) run as they are, only inside the build container, and are named in the notes. A
+#   release.yml this script cannot follow gives no verdict.
 # - Verdict: the built package against the official one, byte for byte. On a difference both are
 #   unpacked (deb: ar + tar, rpm: rpm2cpio, AppImage: runtime + squashfs) and every entry is
 #   compared, as a diagnostic.
+# - If snapshot.ubuntu.com fails, current Ubuntu packages are used: then a match counts, but a
+#   difference or a compiler error gives no verdict, as the packages may be the cause (GitLab #1036).
+# - What cargo downloaded goes into build-lock/build-lock.json (GitLab #1000).
 # - Library ws-rb-core (GitLab #1023) pinned below (offline: WS_LIB_FILE). The workspace is new per
 #   run in the caller's directory and handed back to the caller at exit.
 # Supported: --arch x86_64-linux-gnu, --type deb | rpm | appimage. msi, dmg and the APK: not covered.
@@ -33,10 +39,11 @@
 #  3. The release job builds all bundles in one go; here only --type's bundler runs. Tauri patches
 #     the bundle type into usr/bin/icebox before each bundle, so the binary differs per type.
 #  4. The AppImage copies libraries from the build host (linuxdeploy), and Tauri downloads
-#     linuxdeploy's appimage plugin from a floating "continuous" release at build time.
+#     linuxdeploy's appimage plugin from a floating "continuous" release at build time. These
+#     downloaded tools are not rebuilt; they are listed with their sha256.
 
-SCRIPT_VERSION="v0.2.1"
-SCRIPT_NAME="icebox-v0.2.1_build.sh"
+SCRIPT_VERSION="v0.3.0"
+SCRIPT_NAME="icebox-v0.3.0_build.sh"
 SCRIPT_PATH="$(readlink -f "$0")"
 if [[ -f "$SCRIPT_PATH" ]]; then
     SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" | awk '{print $1}')"
@@ -107,7 +114,12 @@ RUSTUP_SHA256="b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
 # Packages from release.yml "Linux build dependencies"; git, python3, curl and ca-certificates
 # are on the runner image already and are needed here for the checkout and the resolvers.
 # rpm2cpio, cpio and squashfs-tools only unpack packages for the comparison.
-APT_PACKAGES="build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf curl wget file git ca-certificates python3 xz-utils rpm2cpio cpio squashfs-tools"
+APT_PACKAGES="build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf curl wget file git ca-certificates python3 xz-utils zstd rpm2cpio cpio squashfs-tools"
+
+# ws-buildlock 0.5.0 (GitLab #1000), pinned like the library
+BUILDLOCK_REV="d2bf8a242fd9cc7a3d050d8060c191f04ad31ae8"
+BUILDLOCK_SHA256="b927cb139ee3c2e3f8c8129ee80d28a09a368221d758366fbcb96a9726a7e17f"
+ISSUE_URL="${REPO_URL}/issues/21"
 
 log_info()    { ws_info "$@"; }
 log_success() { ws_ok "$@"; }
@@ -118,6 +130,17 @@ section() { echo ""; echo "--- $* ---"; }
 nov() { ws_no_verdict "$1"; }   # runtime, network, tool or input-file problem: no YAML
 inv() { ws_invalid "$1"; }      # invalid parameters: exit 2, no YAML
 ftbfs() { ws_error "$1"; ws_write_yaml ftbfs "$2" ${YAML_HASHES[@]+"${YAML_HASHES[@]}"}; exit 1; }   # the source itself does not build
+
+# bg CMD...: long steps run in the background, so that INT and TERM stop them at once.
+BG_PID=""
+bg() { local rc=0; { trap - ERR; "$@"; } & BG_PID=$!; wait "$BG_PID" || rc=$?; BG_PID=""; return "$rc"; }
+end_tree() {   # PID and everything it started
+    local k
+    for k in $(cat "/proc/$1"/task/*/children 2>/dev/null || true); do end_tree "$k"; done
+    kill "$1" 2>/dev/null || true
+}
+# A stopped image build has no container of ours to remove: end its processes.
+ws_cleanup_hook() { [[ -z "$BG_PID" ]] || end_tree "$BG_PID"; }
 
 ws_refuse_root
 ws_install_traps
@@ -186,7 +209,7 @@ echo "  Host requirement satisfied."
 
 RUN_TAG="ws-icebox-${WS_RUN_ID}"
 IMAGE="localhost/${RUN_TAG}:build"
-for c in meta build cmp; do ws_track_container "${RUN_TAG}-${c}"; done
+for c in meta build cmp lock; do ws_track_container "${RUN_TAG}-${c}"; done
 HELPER="localhost/${RUN_TAG}:helper"
 ws_track_image "$IMAGE"; ws_track_image "$HELPER"
 WS_CHOWN_IMAGE="$UBUNTU_IMAGE"   # docker hand-back uses the pinned base; it is never removed
@@ -236,9 +259,10 @@ printf '  %-30s %s  %s bytes\n' "$OFFICIAL_NAME" "$app_hash" "$(stat -c%s "${DL_
 # BUILD IMAGE -------------------------------------------------------------------
 # Version and timing from the official package and GitHub, in a small helper image.
 banner "PHASE 1: VERSION AND RELEASE-RUN TIME"
-printf 'FROM %s\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 binutils >/dev/null\n' \
+printf 'FROM %s\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 python3-yaml binutils zstd ca-certificates >/dev/null\n' \
     "$UBUNTU_IMAGE" > "$ctx/Containerfile.helper"
-ws_ctr build -t "$HELPER" -f "$ctx/Containerfile.helper" "$ctx" > "${LOG_DIR}/helper-image.log" 2>&1 \
+# No cache: with several types at the same time, one run's cleanup could remove layers another still uses.
+bg ws_ctr build --no-cache -t "$HELPER" -f "$ctx/Containerfile.helper" "$ctx" > "${LOG_DIR}/helper-image.log" 2>&1 \
     || { tail -20 "${LOG_DIR}/helper-image.log"; nov "could not build the helper image (see ${LOG_DIR}/helper-image.log)"; }
 if [[ "$TYPE" == deb ]]; then
 cat > "$ctx/meta.sh" <<'META'
@@ -274,51 +298,32 @@ if [[ -z "${downloaded:-}" ]]; then
     else log_warn "No SHA256SUMS for ${TAG} could be fetched"; fi
 fi
 
-# The release run's start time pins apt (snapshot.ubuntu.com) and tauri-cli (crates.io), the two
-# inputs release.yml leaves floating. Without the GitHub API, the tag commit's time is used.
+# The release run's start time pins what release.yml leaves floating: apt (snapshot.ubuntu.com)
+# and a tauri-cli given as a range (crates.io).
 ws_fetch "https://api.github.com/repos/${GH_REPO}/actions/workflows/release.yml/runs?event=push&branch=${TAG}&status=success&per_page=5" "${DL_DIR}/runs.json"
-# crates.io refuses requests without a User-Agent, so plain curl here instead of ws_fetch.
-curl -fsSL --retry 3 --max-time 120 -A "WalletScrutiny build script ${SCRIPT_NAME} (walletscrutiny.com)" \
-    -o "${DL_DIR}/tauri-cli.json" "https://crates.io/api/v1/crates/tauri-cli/versions?per_page=100" < /dev/null \
-    || nov "could not read the tauri-cli versions from crates.io"
-cat > "$ctx/pick.py" <<'PICK'
-import json, re, sys
-runs = json.load(open("/w/official/runs.json")).get("workflow_runs", [])
-runs = sorted(runs, key=lambda r: r["created_at"])
-t = runs[0]["created_at"] if runs else ""
-print("RUN_TIME=" + t)
-print("RUN_ID=" + (str(runs[0]["id"]) if runs else ""))
-print("RUN_SHA=" + (runs[0]["head_sha"] if runs else ""))
-best = None
-for v in json.load(open("/w/official/tauri-cli.json"))["versions"]:
-    n = v["num"]
-    if v["yanked"] or not re.fullmatch(r"2\.\d+\.\d+", n) or (t and v["created_at"] >= t):
-        continue
-    k = tuple(int(x) for x in n.split("."))
-    if best is None or k > best[0]:
-        best = (k, n)
-print("TAURI_CLI=" + (best[1] if best else ""))
+cat > "$ctx/run.py" <<'PICK'
+import json
+runs = sorted(json.load(open("/w/official/runs.json")).get("workflow_runs", []), key=lambda r: r["created_at"])
+if runs:
+    print("RUN_TIME=%s\nRUN_ID=%s\nRUN_SHA=%s" % (runs[0]["created_at"], runs[0]["id"], runs[0]["head_sha"]))
 PICK
-pick="$(ws_ctr run --rm --name "${RUN_TAG}-meta" -v "${workspace}:/w:ro" "$HELPER" python3 /w/ctx/pick.py)" || nov "could not read the release run or the tauri-cli versions"
+pick="$(ws_ctr run --rm --name "${RUN_TAG}-meta" -v "${workspace}:/w:ro" "$HELPER" python3 /w/ctx/run.py)" || nov "could not read the release run"
 RUN_TIME="$(sed -n 's/^RUN_TIME=//p' <<<"$pick")"; RUN_ID="$(sed -n 's/^RUN_ID=//p' <<<"$pick")"
-RUN_SHA="$(sed -n 's/^RUN_SHA=//p' <<<"$pick")"; TAURI_CLI="$(sed -n 's/^TAURI_CLI=//p' <<<"$pick")"
+RUN_SHA="$(sed -n 's/^RUN_SHA=//p' <<<"$pick")"
 [[ "$RUN_TIME" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || nov "no successful release.yml run found for ${TAG}"
-[[ "$TAURI_CLI" =~ ^2\.[0-9]+\.[0-9]+$ ]] || nov "could not resolve tauri-cli ^2 as of ${RUN_TIME}"
 SNAPSHOT="$(sed -E 's/[-:]//g' <<<"$RUN_TIME")"   # 2026-11-28T03:25:11Z -> 20261128T032511Z
 echo "  Release run:  ${RUN_ID} started ${RUN_TIME} at ${RUN_SHA}"
-echo "  tauri-cli:    ${TAURI_CLI} (newest 2.x on crates.io before the run)"
 echo "  apt snapshot: https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}"
-ws_ctr rmi -f "$HELPER" >/dev/null 2>&1 || true
 
 banner "PHASE 2: BUILD IMAGE (ubuntu 22.04, apt as of the release run when the snapshot answers)"
 # The snapshot pins apt to the release run. snapshot.ubuntu.com is often slow or answers 503, so
 # it gets a time budget (APT_SNAPSHOT_TIMEOUT seconds, default 1200); after that, or with
-# APT_SNAPSHOT=0, the live archive is used and the notes say so.
+# APT_SNAPSHOT=0, the live archive is used, the notes say so, and only a match gives a verdict.
+ws_ctr run --rm --name "${RUN_TAG}-meta" "$HELPER" cat /etc/ssl/certs/ca-certificates.crt > "$ctx/ca.crt" || nov "could not read the CA list"
 cat > "$ctx/apt.sh" <<'APT'
 set -u
 export DEBIAN_FRONTEND=noninteractive
-A="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
-apt-get $A update -qq && apt-get $A install -y -qq --no-install-recommends ca-certificates >/dev/null || exit 100
+A="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::https::CAInfo=/ca.crt"   # CA list of the helper image
 cp /etc/apt/sources.list /etc/apt/sources.list.archive
 use_snapshot() {
   for s in jammy jammy-updates jammy-security; do
@@ -349,27 +354,165 @@ APT_SNAPSHOT_TIMEOUT="${APT_SNAPSHOT_TIMEOUT:-1200}"
 case "${APT_SNAPSHOT:-1}" in 0|1) ;; *) inv "APT_SNAPSHOT must be 0 or 1" ;; esac
 cat > "$ctx/Containerfile" <<EOF
 FROM ${UBUNTU_IMAGE}
-COPY apt.sh /apt.sh
+COPY apt.sh ca.crt /
 RUN SNAPSHOT='${SNAPSHOT}' PKGS='${APT_PACKAGES}' USE_SNAPSHOT='${APT_SNAPSHOT:-1}' BUDGET='${APT_SNAPSHOT_TIMEOUT}' bash /apt.sh
 EOF
 log_info "Building ${IMAGE}"
-ws_ctr build -t "$IMAGE" -f "$ctx/Containerfile" "$ctx" > "${LOG_DIR}/image.log" 2>&1 \
+bg ws_ctr build --no-cache -t "$IMAGE" -f "$ctx/Containerfile" "$ctx" > "${LOG_DIR}/image.log" 2>&1 \
     || { tail -20 "${LOG_DIR}/image.log"; nov "could not build the build image (see ${LOG_DIR}/image.log)"; }
 ws_ctr run --rm --name "${RUN_TAG}-meta" "$IMAGE" cat /apt-versions.txt > "${LOG_DIR}/apt-versions.txt" || nov "could not list the image's packages"
 APT_SOURCE="$(ws_ctr run --rm --name "${RUN_TAG}-meta" "$IMAGE" cat /apt-source.txt)" || nov "could not read the image's apt source"
-if [[ "$APT_SOURCE" == snapshot* ]]; then log_success "apt packages from ${APT_SOURCE}"
-else log_warn "apt packages from the live archive, not the release-day snapshot"; fi
+if [[ "$APT_SOURCE" == snapshot* ]]; then
+    LIVE=""; APT_TEXT="snapshot.ubuntu.com/ubuntu/${SNAPSHOT}"; log_success "apt packages from ${APT_TEXT}"
+else
+    LIVE=1; APT_TEXT="the live archive (CURRENT packages, not those of the release day: snapshot.ubuntu.com failed or was switched off)"
+    log_warn "apt packages from ${APT_TEXT}. Only a match will give a verdict."
+fi
 grep -E '^(libwebkit2gtk-4\.1-dev|gcc-11|libc6|libssl-dev|patchelf) ' "${LOG_DIR}/apt-versions.txt" | sed 's/^/  /'
 
 # SOURCE -----------------------------------------------------------------------------
-banner "PHASE 3: SOURCE"
+banner "PHASE 3: SOURCE AND RELEASE.YML"
 ws_git_checkout "$IMAGE" "${REPO_URL}.git" "$TAG" "${HOME_DIR}/work/icebox/icebox"
+SRC="${HOME_DIR}/work/icebox/icebox"
 commit="$WS_COMMIT"
 if [[ -n "$RUN_SHA" && "$RUN_SHA" != "$commit" ]]; then log_warn "release run ${RUN_ID} built ${RUN_SHA}, the tag is ${commit} now"; fi
-toolchain="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "${HOME_DIR}/work/icebox/icebox/rust-toolchain.toml" 2>/dev/null | head -1)"
+toolchain="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "${SRC}/rust-toolchain.toml" 2>/dev/null | head -1)"
 [[ "$toolchain" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || nov "no pinned channel in rust-toolchain.toml (got '${toolchain}')"
 echo "  Commit:    ${commit} (${WS_TAG_TYPE} tag ${TAG})"
 echo "  Toolchain: ${toolchain} (rust-toolchain.toml)"
+
+# What release.yml at the tag does around the build: the tauri-cli version, and the steps to repeat.
+mkdir -p "$ctx/steps"
+cat > "$ctx/plan.py" <<'PLAN'
+import re, shlex, sys, yaml
+path, tag, commit, btype, out, have = sys.argv[1:7]
+WS = "/home/runner/work/icebox/icebox"
+def stop(m): print("STOP=" + " ".join(m.split())); sys.exit(0)
+wf = yaml.safe_load(open(path)); jobs = wf.get("jobs") or {}
+txt = lambda v: str(v).lower() if isinstance(v, bool) else str(v)
+IS_BUILD = re.compile(r"\bcargo tauri build\b")
+runs = lambda j: [str(s.get("run") or "") for s in j.get("steps") or []]
+name = lambda s: " ".join(str(s.get("name") or s.get("uses") or str(s.get("run")).split("\n")[0]).split()).replace(";", ",")
+hits = [k for k in jobs if any(IS_BUILD.search(r) for r in runs(jobs[k]))]
+if len(hits) != 1: stop("%d jobs run cargo tauri build" % len(hits))
+job = jobs[hits[0]]; steps = job["steps"]
+if job.get("container"): stop("the build job runs in a container")
+inc = ((job.get("strategy") or {}).get("matrix") or {}).get("include") or [{}]
+lin = [m for m in inc if str(m.get("os", "ubuntu")).startswith("ubuntu")]
+if len(lin) != 1: stop("%d Linux entries in the build matrix" % len(lin))
+mx = lin[0]
+def sub(t, env):
+    def one(m):
+        e = m.group(1).strip()
+        known = {"github.ref_name": tag, "github.sha": commit, "github.workspace": WS, "runner.os": "Linux", "runner.temp": "/tmp"}
+        if e in known: return known[e]
+        if e.startswith("matrix."): return txt(mx.get(e[7:], ""))
+        if e.startswith("env.") and e[4:] in env: return env[e[4:]]
+        stop("expression ${{ %s }}" % e)
+    return re.sub(r"\$\{\{(.*?)\}\}", one, txt(t))
+def wanted(s):   # the step's if:, for the Linux entry of a tag push
+    c = str(s.get("if", "")).strip()
+    c = re.sub(r"^\$\{\{(.*)\}\}$", r"\1", c).strip()
+    for a in filter(None, (x.strip() for x in c.split("&&"))):
+        m = re.fullmatch(r"(matrix\.[\w-]+|runner\.os)\s*(==|!=)\s*'([^']*)'", a)
+        r = re.fullmatch(r"startsWith\(\s*(github\.ref|matrix\.os|matrix\.name)\s*,\s*'([^']*)'\s*\)", a)
+        if m: ok = ((("Linux" if m[1] == "runner.os" else str(mx.get(m[1][7:], ""))) == m[3]) == (m[2] == "=="))
+        elif r: ok = ("refs/tags/" + tag if r[1] == "github.ref" else str(mx.get(r[1][7:], ""))).startswith(r[2])
+        elif a in ("always()", "success()"): ok = True
+        elif s.get("uses"): ok = True
+        else: stop("condition '%s' of step '%s'" % (a, name(s)))
+        if not ok: return False
+    return True
+def env_of(s):
+    env = {}
+    for e in (wf.get("env"), job.get("env"), s.get("env")):
+        for k, v in (e or {}).items(): env[k] = sub(v, env)
+    return env
+if sub(job["runs-on"], {}) != "ubuntu-22.04": stop("the Linux job runs on " + sub(job["runs-on"], {}))
+b = [i for i, s in enumerate(steps) if IS_BUILD.search(str(s.get("run") or ""))]
+if len(b) != 1: stop("%d steps run cargo tauri build" % len(b))
+b = b[0]; build = steps[b]
+body = [l.strip() for l in sub(build["run"], env_of(build)).split("\n")]
+body = " ".join(" ".join(l for l in body if l and not l.startswith(("#", "set -"))).split())
+m = re.fullmatch(r"cargo tauri build(?: (?:--bundles|-b)[ =]([\w,]+))? -- --locked", body)
+if not m or (m[1] and btype not in m[1].split(",")) or build.get("working-directory"): stop("the build step runs: " + body[:200])
+def write(f, s, env):
+    open("%s/%s.env" % (out, f), "w").write("".join("export %s=%s\n" % (k, shlex.quote(v)) for k, v in env.items()))
+    if f == "build": return
+    if s.get("shell") not in (None, "bash"): stop("shell '%s' of step '%s'" % (s["shell"], name(s)))
+    if s.get("working-directory"): stop("working-directory of step '%s'" % name(s))
+    open("%s/%s.sh" % (out, f), "w").write(sub(s["run"], env))
+    open("%s/%s.name" % (out, f), "w").write(name(s))
+    open("%s/%s.opts" % (out, f), "w").write("--noprofile --norc -eo pipefail" if s.get("shell") else "-e")
+    print("STEP=" + name(s))
+write("build", build, env_of(build))
+tauri = []
+OWN = r"apt-get|rustup |tauri-cli|cargo (test|fmt|clippy)\b"
+ACTIONS = r"(actions/(checkout|cache)|Swatinem/rust-cache|dtolnay/rust-toolchain|taiki-e/install-action)\b"
+for i, s in enumerate(steps[:b]):
+    if not wanted(s): continue
+    run = str(s.get("run") or "").replace("\\\n", " ")
+    text = run + "\n" + str((s.get("with") or {}).get("tool") or "")
+    for l in text.split("\n"):
+        if "tauri-cli" not in l or l.strip().startswith("#"): continue
+        env = env_of(s); l = sub(l, env)
+        m = re.search(r"tauri-cli@([^\s,\"']+)", l) or re.search(r"--(?:version|vers)[ =]+[\"']?([^\"'\s]+)", l)
+        if not m: stop("no tauri-cli version in: " + l.strip())
+        tauri.append(re.sub(r"\$\{?(\w+)\}?", lambda v: env.get(v[1], v[0]), m[1]))
+    for m in re.finditer(r"apt-get[^\n;&|]*? install\b([^\n;&|]*)", run):
+        new = [p for p in m[1].split() if p[0] != "-" and p not in have.split()]
+        if new: stop("step '%s' also installs %s" % (name(s), " ".join(new)))
+    own = re.match(ACTIONS, s["uses"]) if s.get("uses") else re.search(OWN, run)
+    if (s.get("uses") and not own) or "GITHUB_PATH" in run or (own and "GITHUB_ENV" in run): stop("step '%s' before the build" % name(s))
+    if own: print("OWN=" + name(s))
+    else: write("pre-%02d" % i, s, env_of(s))   # sets something for the build: repeat it
+if len(set(tauri)) != 1 or not re.fullmatch(r"=?\d+\.\d+\.\d+|\^[1-9]\d*(\.\d+){0,2}", tauri[0]): stop("tauri-cli version " + (", ".join(tauri) or "not found"))
+print("TAURI=" + tauri[0])
+KIND = {"deb": r"\bdeb\b", "rpm": r"\brpm\b", "appimage": r"appimage", "other": r"\b(msi|dmg|exe|apk)\b"}
+for i, s in enumerate(steps[b + 1:]):
+    if not wanted(s): continue
+    use = str(s.get("uses") or "")
+    if use.startswith("actions/upload-artifact"): break
+    if use.startswith("actions/attest"): continue
+    if use: stop("step '%s' after the build" % name(s))
+    named = [k for k, r in KIND.items() if re.search(r, name(s) + "\n" + s["run"], re.I)]
+    if named and btype not in named: print("SKIP=" + name(s)); continue
+    write("post-%02d" % i, s, env_of(s))
+# A package changed later, in another job, would not be repeated here.
+late = r"repack|normali[sz]e|" + {"deb": r"dpkg-deb\b.*\s(-b|--build)\b|dpkg-sig|debsig", "rpm": r"rpmbuild|rpmrebuild|rpmsign|--addsign", "appimage": r"mksquashfs|appimagetool"}[btype]
+for k, j in jobs.items():
+    if j is not job and any(re.search(late, n + r.replace("\\\n", " "), re.I) for n, r in zip(map(name, j.get("steps") or []), runs(j))): stop("job '%s' seems to change the %s after the build" % (k, btype))
+PLAN
+plan="$(ws_ctr run --rm --name "${RUN_TAG}-meta" $(ws_user_flags) -v "${workspace}:/w" "$HELPER" \
+    python3 /w/ctx/plan.py /w/runner/work/icebox/icebox/.github/workflows/release.yml "$TAG" "$commit" "$TYPE" /w/ctx/steps "$APT_PACKAGES")" \
+    || nov "could not read release.yml of ${TAG}"
+stop="$(sed -n 's/^STOP=//p' <<<"$plan")"
+[[ -z "$stop" ]] || nov "release.yml of ${TAG} has something this script cannot follow, so it needs an update: ${stop}"
+TAURI_SPEC="$(sed -n 's/^TAURI=//p' <<<"$plan")"
+STEPS="$(sed -n 's/^STEP=//p' <<<"$plan" | paste -sd';' | sed 's/;/; /g')"
+if [[ "$TAURI_SPEC" =~ ^=?([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+    TAURI_CLI="${BASH_REMATCH[1]}"; TAURI_TEXT="pinned in release.yml"
+else
+    # crates.io refuses requests without a User-Agent, so plain curl here instead of ws_fetch.
+    curl -fsSL --retry 3 --max-time 120 -A "WalletScrutiny build script ${SCRIPT_NAME} (walletscrutiny.com)" \
+        -o "${DL_DIR}/tauri-cli.json" "https://crates.io/api/v1/crates/tauri-cli/versions?per_page=100" < /dev/null \
+        || nov "could not read the tauri-cli versions from crates.io"
+    cat > "$ctx/pick.py" <<'PICK'
+import json, re, sys
+t, base = sys.argv[1], [int(x) for x in sys.argv[2].lstrip("^").split(".")]
+v = [[int(x) for x in v["num"].split(".")] for v in json.load(open("/w/official/tauri-cli.json"))["versions"]
+     if not v["yanked"] and re.fullmatch(r"\d+\.\d+\.\d+", v["num"]) and v["created_at"] < t]
+v = [n for n in v if n[0] == base[0] and n >= base]
+print(".".join(map(str, max(v))) if v else "")
+PICK
+    TAURI_CLI="$(ws_ctr run --rm --name "${RUN_TAG}-meta" -v "${workspace}:/w:ro" "$HELPER" python3 /w/ctx/pick.py "$RUN_TIME" "$TAURI_SPEC")" \
+        || nov "could not read the tauri-cli versions"
+    [[ "$TAURI_CLI" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || nov "could not resolve tauri-cli ${TAURI_SPEC} as of ${RUN_TIME}"
+    TAURI_TEXT="newest ${TAURI_SPEC} when the release run started"
+fi
+echo "  tauri-cli: ${TAURI_CLI} (${TAURI_TEXT})"
+sed -n 's/^OWN=/  Done by this script itself: /p; s/^SKIP=/  Not for this type:           /p; s/^STEP=/  Repeated from release.yml:   /p' <<<"$plan"
+ws_ctr rmi -f "$HELPER" >/dev/null 2>&1 || true
 
 # BUILD --------------------------------------------------------------------------------
 banner "PHASE 4: BUILD (cargo tauri build --bundles ${TYPE} -- --locked)"
@@ -385,16 +528,43 @@ rustup toolchain install "$TOOLCHAIN" --profile minimal || exit 20
 cargo install tauri-cli --version "=$TAURI_CLI" --locked || exit 21
 cd /home/runner/work/icebox/icebox || exit 22
 rustc -vV
+# release.yml's own steps, with what a GitHub runner gives them.
+export GITHUB_ENV=/tmp/github_env; : > "$GITHUB_ENV"
+load_env() {   # KEY=value lines a step left for the next ones
+    local l
+    while IFS= read -r l || [ -n "$l" ]; do
+        [ -n "$l" ] || continue
+        [[ "$l" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || { echo "GITHUB_ENV line not understood: $l"; return 1; }
+        export "${l?}"
+    done < "$GITHUB_ENV"
+}
+steps() {
+    local f
+    for f in /ctx/steps/"$1"-*.sh; do
+        [ -e "$f" ] || continue
+        echo "--- release.yml step: $(cat "${f%.sh}.name")"
+        # shellcheck disable=SC2046
+        ( export GITHUB_WORKSPACE="$PWD" GITHUB_REF_NAME="$TAG" GITHUB_SHA="$COMMIT" RUNNER_OS=Linux RUNNER_TEMP=/tmp GITHUB_OUTPUT=/tmp/gh_out GITHUB_STEP_SUMMARY=/tmp/gh_sum
+          . "${f%.sh}.env"; exec bash $(cat "${f%.sh}.opts") "$f" ) && load_env \
+            || { echo "release.yml step failed: $(cat "${f%.sh}.name")"; exit 40; }
+    done
+}
+steps pre
+. /ctx/steps/build.env
+export CARGO_TERM_COLOR=never
 # No FUSE in a container: linuxdeploy and its plugins are AppImages and extract themselves.
 export APPIMAGE_EXTRACT_AND_RUN=1
 cargo tauri build --bundles "$BUNDLE" -- --locked 2>&1 | tee /logs/tauri-build.log
 rc=${PIPESTATUS[0]}
 [ "$rc" = 0 ] || exit 30
-cp target/release/bundle/"$BUNDLE_DIR"/$PATTERN /built/ || exit 31
+steps post
+# "Collect installers" copies the packages to dist/, the folder release.yml publishes.
+if compgen -G "dist/$PATTERN" >/dev/null; then cp dist/$PATTERN /built/ || exit 31
+else cp target/release/bundle/"$BUNDLE_DIR"/$PATTERN /built/ || exit 31; fi
 BUILD
 build_rc=0
-ws_ctr run --rm --name "${RUN_TAG}-build" $(ws_user_flags) "${JOBS_ENV[@]}" \
-    -e TOOLCHAIN="$toolchain" -e TAURI_CLI="$TAURI_CLI" -e BUNDLE="$TYPE" -e BUNDLE_DIR="$BUNDLE_DIR" -e PATTERN="$PATTERN" \
+bg ws_ctr run --rm --name "${RUN_TAG}-build" $(ws_user_flags) "${JOBS_ENV[@]}" \
+    -e TOOLCHAIN="$toolchain" -e TAURI_CLI="$TAURI_CLI" -e BUNDLE="$TYPE" -e BUNDLE_DIR="$BUNDLE_DIR" -e PATTERN="$PATTERN" -e TAG="$TAG" -e COMMIT="$commit" \
     -v "${HOME_DIR}:/home/runner" -v "${ctx}:/ctx:ro" -v "${BUILD_DIR}:/built" -v "${LOG_DIR}:/logs" \
     "$IMAGE" bash /ctx/build.sh || build_rc=$?
 echo "  Finished: $(date -u) (exit ${build_rc})"
@@ -402,12 +572,15 @@ case "$build_rc" in
     0) ;;
     20|21) nov "toolchain or tauri-cli ${TAURI_CLI} install failed (exit ${build_rc})" ;;
     30)
-        # Only a compiler diagnostic counts as the source's fault; anything else is no verdict.
-        if grep -qE '^error(\[E[0-9]+\])?: |^error: could not compile' "${LOG_DIR}/tauri-build.log" \
-           && ! grep -qiE 'failed to (download|fetch|get)|could not resolve host|No space left|Killed|signal: 9|out of memory' "${LOG_DIR}/tauri-build.log"; then
-            ftbfs "cargo tauri build failed with a compiler error" "cargo tauri build of ${TAG} (${commit}) failed with a compiler error on ubuntu 22.04, Rust ${toolchain}, tauri-cli ${TAURI_CLI}. See the build log."
+        # ftbfs only when rustc rejects the source; linker, network, disk and memory trouble is no verdict.
+        if grep -A1 -E '^error(\[E[0-9]+\])?: ' "${LOG_DIR}/tauri-build.log" | grep -E '^ *--> ' >/dev/null && grep -q '^error: could not compile' "${LOG_DIR}/tauri-build.log" \
+           && ! grep -qiE 'linking with|linker|failed to (download|fetch|get)|network|could not resolve|timed out|No space left|Killed|signal: |out of memory|cannot allocate|internal compiler error|failed to run custom build|os error' "${LOG_DIR}/tauri-build.log"; then
+            [[ -z "$LIVE" ]] || nov "compiler error, but with current Ubuntu packages, which may be the cause"
+            ftbfs "cargo tauri build failed with a compiler error" "cargo tauri build of ${TAG} (${commit}) failed with a compiler error on ubuntu 22.04 (apt from ${APT_TEXT}), Rust ${toolchain}, tauri-cli ${TAURI_CLI}. See the build log."
         fi
         nov "cargo tauri build failed (see ${LOG_DIR}/tauri-build.log)" ;;
+    31) nov "the build succeeded but left no ${PATTERN}" ;;
+    40) nov "a step of release.yml failed in the build container (its name is above)" ;;
     *) nov "build container failed (exit ${build_rc})" ;;
 esac
 mapfile -t built < <(find "$BUILD_DIR" -maxdepth 1 -type f -name "$PATTERN")
@@ -415,6 +588,37 @@ mapfile -t built < <(find "$BUILD_DIR" -maxdepth 1 -type f -name "$PATTERN")
 built_deb="${built[0]}"
 built_hash="$(ws_sha256 "$built_deb")"
 printf '  %-30s %s  %s bytes\n' "$(basename "$built_deb")" "$built_hash" "$(stat -c%s "$built_deb")"
+
+# What tauri-cli downloaded ready-made for the bundle (linuxdeploy and its plugins). Not rebuilt.
+TOOLS_NOTE=""
+if [[ -d "${HOME_DIR}/.cache/tauri" ]]; then
+    (cd "${HOME_DIR}/.cache/tauri" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sed 's|  \./|  |') > "${LOG_DIR}/tauri-tools.sha256"
+    if [[ -s "${LOG_DIR}/tauri-tools.sha256" ]]; then
+        section "Bundling tools downloaded ready-made by tauri-cli (not rebuilt)"
+        sed 's/^/  /' "${LOG_DIR}/tauri-tools.sha256"
+        TOOLS_NOTE="Downloaded ready-made by tauri-cli and not rebuilt: $(awk '{print $2 " " $1}' "${LOG_DIR}/tauri-tools.sha256" | paste -sd',' | sed 's/,/, /g')."
+    fi
+fi
+
+# BUILD-LOCK.JSON: what cargo fetched (GitLab #1000). Never changes the verdict.
+banner "BUILD RECORD (ws-buildlock; verdict unaffected)"
+BL_NOTE="build-lock.json: none (see build-lock.log)."
+if ws_ctr run --rm --name "${RUN_TAG}-lock" $(ws_user_flags) -e HOME=/home/runner -v "${HOME_DIR}:/home/runner" -v "${workspace}:/w" \
+        -w /home/runner/work/icebox/icebox "$IMAGE" bash -c '
+        curl -fsSL --retry 4 --max-time 60 -o /w/ws-buildlock.sh "https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/$1/scripts/rb/ws-buildlock.sh" \
+        && echo "$2  /w/ws-buildlock.sh" | sha256sum -c --quiet - \
+        && bash /w/ws-buildlock.sh --out /w/bl-staging --cargo-home "$HOME/.cargo" --src "$PWD" \
+             --app-id "$3" --version "$4" --platform linux --commit "$5"' \
+        sh "$BUILDLOCK_REV" "$BUILDLOCK_SHA256" "$APP_ID" "$version_arg" "$commit" > "${LOG_DIR}/build-lock.log" 2>&1 \
+    && grep -q "\"commit\":\"${commit}\"" "${workspace}/bl-staging/build-lock.json" 2>/dev/null; then
+    mv -T "${workspace}/bl-staging" "${workspace}/build-lock"
+    BL="${workspace}/build-lock/build-lock.json"
+    bl_rows() { grep -c "\"ecosystem\":\"$1\"" "$BL" || true; }
+    BL_NOTE="build-lock/build-lock.json sha256 $(ws_sha256 "$BL"): $(bl_rows cargo) Rust packages (Icebox and tauri-cli), $(bl_rows committed) compiled files in the repo."
+    log_success "$BL_NOTE"
+else
+    log_warn "No usable build-lock.json; see ${LOG_DIR}/build-lock.log (verdict unaffected)"
+fi
 
 # COMPARE -----------------------------------------------------------------------------
 banner "PHASE 5: COMPARISON"
@@ -508,6 +712,9 @@ if [[ -s "$CMP_DIR/files.diff" ]]; then
     awk '{print $3}' "$CMP_DIR/files.diff" | sort -u | head -5 | sed 's/^/  /'
 fi
 
+if [[ "$built_hash" != "$app_hash" && -n "$LIVE" ]]; then
+    nov "the built ${TYPE} differs (${built_hash}, official ${app_hash}), but it was built with current Ubuntu packages, which may be the cause; run again when snapshot.ubuntu.com answers"
+fi
 if [[ "$built_hash" == "$app_hash" ]]; then
     VERDICT="reproducible"; log_success "Verdict: REPRODUCIBLE (the built ${TYPE} is byte-identical to the official one)"
 else
@@ -515,11 +722,11 @@ else
 fi
 if [[ -n "$bin_off" && "$bin_off" == "$bin_built" ]]; then bin_note="usr/bin/icebox is identical"
 else bin_note="usr/bin/icebox differs"; fi
-# Diagnostic only (the verdict stays byte-for-byte): tauri-bundler's packers walk the build folder
-# unsorted and keep on-disk mtimes, so order and mtimes follow the build host.
+# Diagnostic only (the verdict stays byte-for-byte): unless release.yml repacks, tauri-bundler's packers
+# walk the build folder unsorted and keep on-disk mtimes, so order and mtimes follow the build host.
 meta_only=""
 if [[ "$VERDICT" != reproducible && "$n_members" == 0 && "$n_listing" == 0 && "$(kv DATA_FILES)" == 0 && "$(kv MD5_SORTED_SAME)" == yes && "$(kv RUNTIME_SAME)" != no ]]; then
-    meta_only="All $(kv ENTRIES) packaged entries match in content, type, mode and size$([[ "$TYPE" != deb ]] || echo ", and owner"); only entry mtimes (${n_mtimes} lines) and packing (entry order the same: $(kv ORDER_SAME)) differ, which tauri-bundler takes from the build host."
+    meta_only="All $(kv ENTRIES) packaged entries match in content, type, mode and size$([[ "$TYPE" != deb ]] || echo ", and owner"); only entry mtimes (${n_mtimes} lines) and packing (entry order the same: $(kv ORDER_SAME)) differ."
     log_warn "$meta_only"
 fi
 
@@ -538,12 +745,19 @@ echo ""
 echo "Hashes: publish appHash (the official ${TYPE} as downloaded); builtHash is our rebuild, for comparison only."
 echo "builtHash:       ${built_hash}"
 echo "variant:         ${ARCH} ${TYPE}, cargo tauri build --bundles ${TYPE} -- --locked"
-echo "environment:     ${UBUNTU_IMAGE}, apt ${APT_SOURCE}, Rust ${toolchain}, tauri-cli ${TAURI_CLI}, ${WS_ENGINE}"
+echo "environment:     ${UBUNTU_IMAGE}, apt from ${APT_TEXT}, Rust ${toolchain}, tauri-cli ${TAURI_CLI}, ${WS_ENGINE}"
 echo "workspace:       ${workspace}"
 echo ""
-ws_write_yaml "$VERDICT" "Rebuilt ${OFFICIAL_NAME} from tag ${TAG} (${commit}) the way release.yml does on ubuntu-22.04: ubuntu:22.04 with apt from ${APT_SOURCE/#snapshot/snapshot.ubuntu.com} (release run ${RUN_ID} started ${RUN_TIME}), Rust ${toolchain}, tauri-cli ${TAURI_CLI}, cargo tauri build --bundles ${TYPE} -- --locked under /home/runner.
+sha_note=""
+[[ "$RUN_SHA" == "$commit" ]] || sha_note="The release run built commit ${RUN_SHA}, but the tag is at ${commit} now."
+ws_write_yaml "$VERDICT" "Rebuilt ${OFFICIAL_NAME} from tag ${TAG} (${commit}) the way release.yml does on ubuntu-22.04 (release run ${RUN_ID}, started ${RUN_TIME}): cargo tauri build --bundles ${TYPE} -- --locked under /home/runner, Rust ${toolchain}, tauri-cli ${TAURI_CLI} (${TAURI_TEXT}).
+Ubuntu packages from ${APT_TEXT}.
+Steps of release.yml repeated inside the build container: ${STEPS:-none}.${sha_note:+
+$sha_note}
 Official ${app_hash}; built ${built_hash}. Verdict is byte-for-byte on the ${TYPE}; ${bin_note}; ${n_files} differing file(s) and ${n_mtimes} mtime difference(s) after unpacking.${meta_only:+
-$meta_only}
-This run checks the Linux ${TYPE}; the script also covers $(printf '%s ' deb rpm appimage | sed "s/\b${TYPE}\b //") (one run each); msi, dmg and the Android APK are not covered." ${YAML_HASHES[@]+"${YAML_HASHES[@]}"}
+$meta_only}$([[ "$VERDICT" == reproducible ]] || printf '\nReported upstream: %s' "$ISSUE_URL")${TOOLS_NOTE:+
+$TOOLS_NOTE}
+${BL_NOTE}
+This run checks the Linux ${TYPE}; the script also covers $(printf '%s\n' deb rpm appimage | grep -vx "$TYPE" | paste -sd' ' | sed 's/ / and /') (one run each); msi, dmg and the Android APK are not covered." ${YAML_HASHES[@]+"${YAML_HASHES[@]}"}
 [[ "$VERDICT" == "reproducible" ]] && exit 0
 exit 1
