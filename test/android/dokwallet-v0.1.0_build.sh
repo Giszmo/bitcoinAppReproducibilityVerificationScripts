@@ -88,7 +88,7 @@ WALLETCORE_SHA256="492dbb8f92791448f8ab0ede711b7f185deba102da6a7173d61a2d61e96ba
 BUILDLOCK_REV="010ccd795bc19e2d7dfedd09e06b8f7dd6706e41"      # ws-buildlock 0.5.1
 BUILDLOCK_SHA256="b6fd96c054761bece504948c85a2a51c05e29188dfcbc4765b01185ce436b21d"
 VALUE_NAMES="DOK_WALLET_BASE_URL ATTEST_WORKER_BASE_URL REDUX_KEYCHAIN_NAME REDUX_SHARED_PREFERENCE_NAME REDUX_KEY DOKWALLET_WALLET_CONNECT_ID KIMLWALLET_WALLET_CONNECT_ID DOK_WALLET_GOOGLE_WEB_CLIENT_ID KIML_WALLET_GOOGLE_WEB_CLIENT_ID WALLET_BACKUP_SECRET BREEZ_API_KEY DOK_ANDROID_PLAY_INTEGRITY_PROJECT_NUMBER DOK_WALLET_ONESIGNAL_APP_ID KIML_WALLET_ONESIGNAL_APP_ID DOK_WALLET_SENTRY_DSN KIML_WALLET_SENTRY_DSN SECURE_STORE_KEYCHAIN_NAME"
-GOOGLE_NAMES="google_app_id google_api_key gcm_defaultSenderId google_storage_bucket project_id default_web_client_id"
+GOOGLE_NAMES="google_app_id google_api_key gcm_defaultSenderId google_storage_bucket project_id default_web_client_id firebase_database_url"
 
 nov() { ws_no_verdict "$1"; }   # exit 1, no YAML
 inv() { ws_invalid "$1"; }      # exit 2, no YAML
@@ -396,7 +396,7 @@ with open(sys.argv[2] + "/values.env", "w") as f:
     f.writelines(f"export {n}={shlex.quote(one[n])}\n" for n in NAMES)
 with open(sys.argv[2] + "/values.json", "w") as f: json.dump(one, f)
 with open(sys.argv[2] + "/google-services.json", "w") as f:
-    json.dump({"project_info": {"project_number": one["gcm_defaultSenderId"], "project_id": one["project_id"], "storage_bucket": one["google_storage_bucket"]},
+    json.dump({"project_info": {"project_number": one["gcm_defaultSenderId"], "firebase_url": one["firebase_database_url"], "project_id": one["project_id"], "storage_bucket": one["google_storage_bucket"]},
         "client": [{"client_info": {"mobilesdk_app_id": one["google_app_id"], "android_client_info": {"package_name": "com.dok.wallet"}},
         "oauth_client": [{"client_id": one["default_web_client_id"], "client_type": 3}], "api_key": [{"current_key": one["google_api_key"]}],
         "services": {}}], "configuration_version": "1"}, f)
@@ -571,6 +571,7 @@ rm -rf /tmp/o /tmp/b; mkdir -p /tmp/o /tmp/b
 # A failed unzip must never read as "no differences": without a summary there is no verdict.
 unzip -q -o "$o" -d /tmp/o; r1=$?; unzip -q -o "$b" -d /tmp/b; r2=$?
 (( r1 < 2 && r2 < 2 )) && [[ -n $(find /tmp/o -type f -print -quit) && -n $(find /tmp/b -type f -print -quit) ]] || { echo "FATAL: unzip failed ($tag: $r1/$r2)"; exit 3; }
+[[ -z $(find /tmp/o /tmp/b ! -type f ! -type d -print -quit) ]] || { echo "FATAL: odd entry ($tag)"; exit 3; }
 echo "  official: $(sha256sum "$o" | cut -c1-64)  ($(find /tmp/o -type f | wc -l) entries)"
 echo "  built:    $(sha256sum "$b" | cut -c1-64)  ($(find /tmp/b -type f | wc -l) entries)"
 fl() { (cd "$1" && find . -type f | sed 's|^\./||' | LC_ALL=C sort); }; fl /tmp/o > /tmp/lo; fl /tmp/b > /tmp/lb
@@ -621,8 +622,7 @@ fi
 if [[ $c_arsc -gt 0 ]]; then
   if rm -rf /tmp/do /tmp/db && $APKTOOL d -f --no-src --no-debug-info --frame-path /tmp/afw -o /tmp/do "$o" >/dev/null 2>&1 \
      && $APKTOOL d -f --no-src --no-debug-info --frame-path /tmp/afw -o /tmp/db "$b" >/dev/null 2>&1 && [[ -d /tmp/do/res && -d /tmp/db/res ]]; then
-    rd="$(diff -r /tmp/do/res /tmp/db/res)"; rdrc=$?; printf '%s\n' "$rd" | sed -E '/^[<>].*"react_native_dev_server_ip"/b
-      s/^([<>]) *<([a-z-]+) ([^>]*[^ >] )?name="([^"]*)".*/\1 \2 \4: [content not shown]/; t
+    rd="$(diff -r /tmp/do/res /tmp/db/res)"; rdrc=$?; printf '%s\n' "$rd" | sed -E 's/^([<>]) *<([a-z-]+) ([^>]*[^ >] )?name="([^"]*)".*/\1 \2 \4: [content not shown]/; t
       s/^([<>]).*/\1 [content not shown]/' > "$out/diff_resources_decoded_${tag}.txt"
     if (( rdrc == 0 )); then a_arsc=$c_arsc; echo "      arsc: apktool-decoded res/ IDENTICAL (binary packing artifact)"
     elif (( rdrc > 1 )); then echo "      arsc: NOT EARNED (decoded diff failed, rc $rdrc) -> material"
@@ -656,7 +656,7 @@ done
 libs_of() { cat "${CMP}"/native_*.txt 2>/dev/null | awk -F'|' -v p="$1" 'index($2, p) == 1 {sub(/^lib\//, "", $1); printf "%s%s", s, $1; s = ", "}'; }
 lib_built="$(libs_of built)"; lib_ready="$(libs_of ready)"; lib_none="$(libs_of not)"
 n_ready="$(awk -F'|' '$2=="ready-made" && !s[$3]++ {n++} END {print n+0}' "${BLD}/native-libs.txt")"
-ip_note=""; ! grep -q '"react_native_dev_server_ip"' "${CMP}"/diff_resources_decoded_*.txt 2>/dev/null \
+ip_note=""; ! grep -q ' string react_native_dev_server_ip: ' "${CMP}"/diff_resources_decoded_*.txt 2>/dev/null \
   || ip_note="The official app holds the network address of the developer's build machine (react_native_dev_server_ip). It was not copied, so it counts as a difference; the developer can fix that."$'\n'
 if [[ "$tot_un" -eq 0 ]]; then verdict="reproducible"; rc=0; head_line="BUILDS MATCH BINARIES"
 else verdict="not_reproducible"; rc=1; head_line="BUILDS DO NOT MATCH BINARIES"; fi
