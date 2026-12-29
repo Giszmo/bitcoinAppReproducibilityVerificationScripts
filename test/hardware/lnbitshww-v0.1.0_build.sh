@@ -103,8 +103,8 @@ RELEASES="https://github.com/lnbits/hardware-wallet/releases/download"
 BOARDS="lilygo_tdisplay esp32_2432s028r esp32_3248s035c waveshare_esp32_c6_lcd_1_3"
 # python:3.12-bookworm, linux/amd64 (Python 3.12.16, 2026-12-04): python3, git, curl, readelf, coreutils.
 IMAGE="docker.io/library/python@sha256:1e779b7cd34cfa31225685e16e8a09af62eebdc4901ad95e9858c4764338b596"
-# sha256 of upstream's build steps in 0.8.2 and 0.8.3: the three tools scripts, the workflow up to the firmware upload, and its release files step.
-RECIPE_SHA256="07b99f696aa3dceda307d9679ac98d8085eb2e7482b92001b27000e4e0bcffd0"
+# sha256 of upstream's build steps in 0.8.2 and 0.8.3: the three tools scripts, the workflow up to the firmware upload, and its release job.
+RECIPE_SHA256="3ea1383197bace87691489bf360410c1bab173fdeca319900f13f66bbb1defac"
 # sha256 of esp-packages.txt for the Arduino cores this script knows.
 declare -A PACKAGES_SHA256=(
   [2.0.17]="a135b28799f288cbbc0f3967f7b8a3a0084bfe7e1b56a434c439b16947af70f7"
@@ -208,8 +208,8 @@ def where(i):
     return "past the end", None
 if len(a) != len(b): print("size: official %d B, ours %d B" % (len(a), len(b)))
 for n in range(max(a[1], b[1])):
-    sa, sb = ([(s[3], s[1] - s[0]) for s in p if s[2] == "segment %d" % n] for p in (pa, pb))
-    if sa != sb: print("segment %d (load address, size): official %s, ours %s" % (n, sa, sb))
+    sa, sb = (["0x%08x, %d B" % (s[3], s[1] - s[0]) for s in p if s[2] == "segment %d" % n] or ["none"] for p in (pa, pb))
+    if sa != sb: print("segment %d (load address, size): official %s, ours %s" % (n, sa[0], sb[0]))
 i, n = 0, min(len(a), len(b))
 while i < n:
     if a[i] == b[i]: i += 1; continue
@@ -354,7 +354,7 @@ ws_section "Upstream's recipe"
 RECIPE_NEW=""   # set when the recipe or the packages are not ones this script knows: then only a match counts
 got="$({ cat "$BF" "${H}/tools/package_firmware.py" "${H}/tools/esp_image_hash.py"
   awk '/^      - name: Upload source-built firmware artifact$/{exit} {print}' "$WF"
-  awk '/^      - name: /{p = /Prepare firmware release assets/} p' "$WF"; } | sha256sum | cut -d' ' -f1)"
+  awk '/^  [^ ]/{p = /^  release:$/} p' "$WF"; } | sha256sum | cut -d' ' -f1)"
 if [[ "$got" != "$RECIPE_SHA256" ]]; then
   RECIPE_NEW="upstream's build steps at ${TAG} are not the ones of 0.8.2 and 0.8.3"
   ws_warn "${RECIPE_NEW}: only a match will count; anything else ends with no verdict"
