@@ -103,8 +103,8 @@ RELEASES="https://github.com/lnbits/hardware-wallet/releases/download"
 BOARDS="lilygo_tdisplay esp32_2432s028r esp32_3248s035c waveshare_esp32_c6_lcd_1_3"
 # python:3.12-bookworm, linux/amd64 (Python 3.12.16, 2026-12-04): python3, git, curl, readelf, coreutils.
 IMAGE="docker.io/library/python@sha256:1e779b7cd34cfa31225685e16e8a09af62eebdc4901ad95e9858c4764338b596"
-# sha256 of upstream's build steps in 0.8.2 and 0.8.3: the two package scripts, build_firmware.sh and three workflow steps.
-RECIPE_SHA256="b8e5e7ddfa23246c1ea8a3b01de6846b113a15ddf608b842712f0776007da160"
+# sha256 of upstream's build steps in 0.8.2 and 0.8.3: the three tools scripts, the workflow up to the firmware upload, and its release files step.
+RECIPE_SHA256="07b99f696aa3dceda307d9679ac98d8085eb2e7482b92001b27000e4e0bcffd0"
 # sha256 of esp-packages.txt for the Arduino cores this script knows.
 declare -A PACKAGES_SHA256=(
   [2.0.17]="a135b28799f288cbbc0f3967f7b8a3a0084bfe7e1b56a434c439b16947af70f7"
@@ -241,7 +241,7 @@ PY
 cat > "${W}/temp/libs.py" <<'PY'
 import collections, hashlib, os, re, sys
 CLOSED = re.compile(r"^lib(coexist|phy|rtc|btbb|bttestmode|rftest|rfate|pp|net80211|core|mesh|espnow|smartconfig|wapi"
-    r"|btdm_app|btdm_app_flash|ble_app|cat_face_detect|human_face_detect|color_detect|mfn|dl|zboss_.*|esp_zb_api.*|openthread_br)\.a$")
+    r"|btdm_app|btdm_app_flash|ble_app|ble_mesh|cat_face_detect|human_face_detect|color_detect|mfn|dl|zboss_.*|esp_zb_api.*|openthread_br)\.a$")
 pk = os.path.expanduser("~/.arduino15/packages/esp32/")
 kind = {}   # allocated sections: with data = bytes in the image, NOBITS = RAM only
 for l in open(sys.argv[2]):
@@ -353,7 +353,8 @@ SHOWN="$(sed -n 's/^#define BOWSER_FIRMWARE_VERSION "\([^"]*\)"$/\1/p' "${H}/wal
 ws_section "Upstream's recipe"
 RECIPE_NEW=""   # set when the recipe or the packages are not ones this script knows: then only a match counts
 got="$({ cat "$BF" "${H}/tools/package_firmware.py" "${H}/tools/esp_image_hash.py"
-  awk '/^      - name: /{p = /Install verified Arduino CLI|Configure ESP32 platform index|Compile and package every supported board/} p' "$WF"; } | sha256sum | cut -d' ' -f1)"
+  awk '/^      - name: Upload source-built firmware artifact$/{exit} {print}' "$WF"
+  awk '/^      - name: /{p = /Prepare firmware release assets/} p' "$WF"; } | sha256sum | cut -d' ' -f1)"
 if [[ "$got" != "$RECIPE_SHA256" ]]; then
   RECIPE_NEW="upstream's build steps at ${TAG} are not the ones of 0.8.2 and 0.8.3"
   ws_warn "${RECIPE_NEW}: only a match will count; anything else ends with no verdict"
@@ -495,7 +496,7 @@ if [[ -z "$VERDICT" ]]; then
       if [[ -f "$a" && -f "$b" ]] && cmp -s "$a" "$b"; then s=identical; fi
       printf '  %-26s official %s  ours %s  %s\n' "$s" "$(ws_sha256 "$a")" "$(ws_sha256 "$b")" "$f"
       PARTS+="${PARTS:+, }${f} ${s}"
-      [[ "$s" == identical || "$f" != *.bin || "$f" == wallet.ino.bin ]] || PARTS_BAD+="${PARTS_BAD:+, }${f} (${s})"
+      [[ "$s" == identical || "$f" == wallet.ino.bin ]] || PARTS_BAD+="${PARTS_BAD:+, }${f} (${s})"
     done < <({ ls "${W}/official/zip"; ls "${H}/${PKG}"; } | sort -u)
     cmp -s "${W}/official/zip/wallet.ino.bin" "$OFF" || { PARTS_BAD+="${PARTS_BAD:+, }wallet.ino.bin (not the released .bin)"; ws_warn "the wallet.ino.bin in the .zip is not the released .bin"; }
     [[ -z "$PARTS_BAD" ]] || ws_warn "the web installer flashes files that are not ours: ${PARTS_BAD}"
