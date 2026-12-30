@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# coconut-v0.2.3_build.sh - Coconut Wallet (onl.coconut.wallet) Android reproducible build verification
-# Version:          v0.2.3
+# coconut-v0.2.4_build.sh - Coconut Wallet (onl.coconut.wallet) Android reproducible build verification
+# Version:          v0.2.4
 # Last modified by: Claude Opus 5.6 for Danny Garcia
-# Last modified on: 2026-12-29
+# Last modified on: 2026-12-30
 # Organization:     WalletScrutiny.com
 # App ID:           onl.coconut.wallet
 # Project:          https://github.com/noncelab/coconut_wallet
@@ -19,8 +19,8 @@
 # Exit: 0 reproducible; 1 not reproducible or no verdict; 2 invalid input or no library. A failed build is no
 #   verdict: without upstream lock files, the cause can be a package version this script chose.
 
-SCRIPT_NAME="coconut-v0.2.3_build.sh"
-SCRIPT_VERSION="v0.2.3"
+SCRIPT_NAME="coconut-v0.2.4_build.sh"
+SCRIPT_VERSION="v0.2.4"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -94,12 +94,12 @@ GO_VERSION="1.26.4" RUST_VERSION="1.97.1" BSRC="/Users/doey/workspace/coconut_wa
 BUNDLETOOL_VERSION="1.18.3"
 BUNDLETOOL_URL="https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
 BUNDLETOOL_SHA256="a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
-BUILDLOCK_VERSION="0.5.0"
-BUILDLOCK_REV="d2bf8a242fd9cc7a3d050d8060c191f04ad31ae8"
-BUILDLOCK_SHA256="b927cb139ee3c2e3f8c8129ee80d28a09a368221d758366fbcb96a9726a7e17f"
+BUILDLOCK_VERSION="0.5.1"
+BUILDLOCK_REV="010ccd795bc19e2d7dfedd09e06b8f7dd6706e41"
+BUILDLOCK_SHA256="b6fd96c054761bece504948c85a2a51c05e29188dfcbc4765b01185ce436b21d"
 # Infers the package versions; its header says how.
-DEPS_URL="https://raw.githubusercontent.com/xrviv/bitcoinAppReproducibilityVerificationScripts/1e62ac2cfa41080ee1cbd3a3c92fbebcd78d69ed/test/android/coconut-deps-v0.2.3.py"
-DEPS_SHA256="0042555eb54a030d15f23a1a57ee2d9cc18c91618854a32b62ce48f2df5ab5d5"
+DEPS_URL="https://raw.githubusercontent.com/xrviv/bitcoinAppReproducibilityVerificationScripts/6838191bf76723270c5929b968ae8a0def23a37b/test/android/coconut-deps-v0.2.4.py"
+DEPS_SHA256="bd99e72b4a7ef91965767c74d5b97c29e828847bf1021ec9f8ead4456cb61779"
 PLATFORM="linux/amd64"
 MIN_FREE_GB="${WS_MIN_FREE_GB:-50}"
 
@@ -316,13 +316,14 @@ def moved(d):  # apktool moves uses-sdk, the version and a changed package name 
     return re.findall(r'^(?:packageInfo|sdkInfo|versionInfo):\n(?:  .*\n)+', open(d + '/apktool.yml').read(), re.M)
 mode, args = sys.argv[1], sys.argv[2:]
 if mode == 'info':
-    libs, pip = {}, set()
+    libs, pip = {}, set(); open('tools/NOTICES.Z', 'wb').close()
     for p in args:
         pip |= pairip(p)
         for n, d in natives(p).items(): s, abi = n.split('/')[-1], n.split('/')[1]; libs[s] = libs.get(s, b'') + d
         with zipfile.ZipFile(p) as z:
             for n in z.namelist():
                 if re.fullmatch(r'assets/flutter_assets/(mainnet|regtest|testnet)\.env', n): open('env/' + n.split('/')[-1], 'wb').write(z.read(n))
+                if n == 'assets/flutter_assets/NOTICES.Z': open('tools/NOTICES.Z', 'wb').write(z.read(n))  # for deps.py
     ev = {s: [found(d, CRATE), found(d, rb'/build/([\w-]+-[0-9a-f]{16})/')] for s, d in libs.items()}  # for deps.py
     json.dump({'abi': abi, 'libs': ev}, open('tools/ev.json', 'w')); print('crates', len({c for x in ev.values() for c in x[0]}))
     print('dart', *found(libs.get('libflutter.so', b''), TOOLS[4]))
@@ -496,8 +497,9 @@ retry() { local i; for i in 1 2 3; do "$@" && return 0; sleep $((i * 10)); done;
 mkdir -p "${s%/*}" && cp -r --no-preserve=ownership --preserve=mode,links,timestamps /src "$s" && cp /env/*.env "$s/" && cd "$s" || die "source copy"
 mk() { make -n gomobile-android trezor-android 2>&1 > /dev/null; }
 l="$(mk | sed -n 's/^Makefile:\([0-9]*\): \*\*\* missing separator.*/\1/p')"
-if [ -n "$l" ]; then  # one line indented with spaces: make needs a tab
-  t="$(sed -n "${l}s/^  *//p" Makefile | cut -c1-60)"; sed -i "${l}s/^  */\t/" Makefile; git add Makefile
+t="$([ -z "$l" ] || sed -n "${l}s/^  *//p" Makefile | cut -c1-60)"
+if [ -n "$t" ]; then  # one line indented with spaces: make needs a tab
+  sed -i "${l}s/^  */\t/" Makefile; git add Makefile
   echo "This script repaired line $l of upstream's Makefile, in its own copy only: \"$t...\" began with spaces where make needs a tab, so make refused the whole file." | tee "$o/makefile.txt"
 fi
 mk || die "Makefile does not parse"
@@ -512,15 +514,10 @@ rt() {
     < <(find "$@" -name rust-toolchain.toml -not -path '*/example/*' 2>/dev/null)
 }
 rt third_party
-python3 /t/deps.py "$cut" "$s" & px=$!
-until [ -s "$o/cut.txt" ]; do kill -0 $px 2>/dev/null || die "package versions"; sleep 1; done
-if [ ! -f pubspec.lock ]; then
-  PUB_CACHE=/tmp/pc PUB_HOSTED_URL=http://127.0.0.1:8099 retry flutter pub get || die "Dart package versions"
-  sed -i 's#http://127\.0\.0\.1:8099#https://pub.dev#' pubspec.lock; rm -rf /tmp/pc .dart_tool
-fi
+python3 /t/deps.py "$cut" "$s" && [ -s "$o/versions.txt" ] && [ -f pubspec.lock ] || die "package versions"
 retry flutter pub get --enforce-lockfile || die "Dart packages"
 rt ~/.pub-cache/hosted
-kill $px; rm -rf /tmp/ch /tmp/plan
+rm -rf /tmp/ch /tmp/plan /tmp/pc
 awk '/^  [a-z_0-9]+:$/{n=$1} /^      ref:/{b=$2} /resolved-ref:/{c=$2} /source: git/{print n, b, c}' pubspec.lock | tr -d '"' > "$o/dart-git.txt"
 for f in pubspec.lock rust/*/Cargo.lock third_party/*/rust/Cargo.lock; do [ ! -f "$f" ] || cp "$f" "$o/locks/${f//\//_}"; done
 echo "== Generated Dart files (fastlane pre_deploy)"
@@ -554,7 +551,7 @@ logged "${W}/build.log" "${CTR[@]}" run --name "$BUILD_CTR" --platform "$PLATFOR
 TOOLS_USED="Flutter ${FLUTTER_VERSION}, NDK ${NDK_VERSION}, Go ${GO_VERSION}, Rust ${RUST_VERSION} for the Trezor library"
 ws_ctr cp "${BUILD_CTR}:/tmp/ws-out/." "${W}/" || ws_warn "Could not copy the build record out of the build container."
 line() { paste -sd' ' "${W}/$1" 2>/dev/null || true; }
-VER_NOTE="Upstream publishes no lock files: package versions are inferred (locks/). $(line cut.txt)"
+VER_NOTE="Package versions are inferred where upstream publishes no lock file (locks/, dart-sets.txt). $(line versions.txt)"
 [[ ! -s "${W}/dart-git.txt" ]] || VER_NOTE+=" Dart packages from Git, branch and commit as of today: $(line dart-git.txt)."
 MK_NOTE="$(line makefile.txt)"
 GO_NOTE="$(line go-replace.txt)"; GO_NOTE="Go module ${GO_NOTE:-replacements: none}."
