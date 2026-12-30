@@ -28,7 +28,7 @@
 # Not covered: the arm64 image; LND, the separate node that holds the keys and the coins.
 # Not rebuilt, as upstream: npm packages, among them ready-made native programs (named in the report), and Node.
 # Library ws-rb-core (#1023). No verdict (no YAML, exit 1) for anything that is not the source's fault: network,
-#   registry, runtime, host, a wrong --binary, or a build failure without a compiler error (#1036).
+#   registry, runtime, host, a wrong --binary, or a build failure without a Vite error (#1036).
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input, root or no library; 130 stopped.
 
 SCRIPT_NAME="thunderhub-v0.2.0_build.sh"
@@ -94,11 +94,12 @@ HUB="apotdevin/thunderhub"
 ARCH="x86_64-linux"
 # python:3.12-bookworm, linux/amd64 (Python 3.12.16, 2026-12-04): python3, git, curl, coreutils.
 IMAGE="docker.io/library/python@sha256:1e779b7cd34cfa31225685e16e8a09af62eebdc4901ad95e9858c4764338b596"
-# moby/buildkit, linux/amd64. The build record names the Dockerfile frontend, and each BuildKit release has its own:
-# 0.19.1 was built with 1.27.0. For a frontend not listed here the newest one is used, and only a match counts.
+# moby/buildkit, linux/amd64. The build record names only the Dockerfile frontend (1.27.0 for 0.19.1), which patch
+# releases of BuildKit share. v0.33.1 is from the log of upstream's release job, kept 90 days: read it for each new
+# release. For a frontend not listed here the newest one is used, and only a match counts.
 buildkit_for() {
   case "$1" in
-    1.27.0) BUILDKIT_VERSION="v0.33.0" FRONTEND="1.27.0" BUILDKIT="a461e7f0ce921972028acfbed628d45663d83e67ac1230722c2b34cf72760a0d" ;;
+    1.27.0) BUILDKIT_VERSION="v0.33.1" FRONTEND="1.27.0" BUILDKIT="98cc6a3fc46220d00f8224ae483f3274fc874e9be8d7dd1e2e2c5481209228b5" ;;
     *) BUILDKIT_VERSION="v0.35.2" FRONTEND="1.29.0" BUILDKIT="8733a13224e377fe2559853a728b8fe73f07aa810a159bfd8120b0e83750c483" ;;
   esac
   BUILDKIT="docker.io/moby/buildkit@sha256:${BUILDKIT}"
@@ -507,14 +508,15 @@ logged() {
   wait "$TAIL_PID" 2>/dev/null || true
   BG_PID="" TAIL_PID=""
 }
-# failure_kind LOG: "infra: line", "source: line" or "unknown". Only a compiler error is the source's fault, and only
-# when nothing in the log points at the network, a registry, a package, disk, memory or file handles. Vite reports
-# running out of file handles as "failed to resolve import", so that counts as infra too.
+# failure_kind LOG: "infra: line", "source: line" or "unknown". Only a Vite error is the source's fault, and only when
+# nothing in the log points at the network, a registry, a package, disk, memory or file handles. Vite reports running
+# out of file handles as "failed to resolve import", so every import it cannot resolve counts as infra too. A
+# TypeScript error in the server never gives ftbfs: nest still writes dist/main.js, so the image is built and compared.
 failure_kind() {
   local hit
-  hit="$(grep -m1 -E '[Cc]ould not resolve host|Temporary failure|no such host|[Cc]onnection (refused|reset|timed out|aborted)|dial tcp|i/o timeout|TLS handshake|Network is unreachable|unexpected (EOF|status)|[Ff]ailed to (resolve|copy|do request)|E(AI_AGAIN|CONN[A-Z]+|NOTFOUND|TIMEDOUT|INTEGRITY|MFILE|NFILE|NOMEM|NOSPC)\b|npm (error|ERR!) (network|code E[0-9]+)|ERROR: unable to select packages|temporary error \(try again|No space left|[Cc]annot allocate memory|heap out of memory|Killed|exit code: 137|signal 9|SIGKILL|operation not permitted' "$1" || true)"
+  hit="$(grep -m1 -E '[Cc]ould not resolve (host|")|Temporary failure|no such host|[Cc]onnection (refused|reset|timed out|aborted)|dial tcp|i/o timeout|TLS handshake|Network is unreachable|unexpected (EOF|status)|[Ff]ailed to (resolve|copy|do request)|E(AI_AGAIN|CONN[A-Z]+|NOTFOUND|TIMEDOUT|INTEGRITY|MFILE|NFILE|NOMEM|NOSPC)\b|npm (error|ERR!) (network|code E[0-9]+)|ERROR: unable to select packages|temporary error \(try again|No space left|[Cc]annot allocate memory|heap out of memory|Killed|exit code: 137|signal 9|SIGKILL|operation not permitted' "$1" || true)"
   if [[ -n "$hit" ]]; then echo "infra: ${hit:0:160}"; return 0; fi
-  hit="$(grep -m1 -E '(error TS[0-9]+:|error during build:)' "$1" || true)"
+  hit="$(grep -m1 -E 'error during build:' "$1" || true)"
   if [[ -n "$hit" ]]; then echo "source: ${hit:0:160}"; return 0; fi
   echo unknown
 }
