@@ -471,8 +471,9 @@ for e in sorted(z.namelist()):
         h = sha(z.read(e)); rows.append(f"{e.split('/')[-1]}|" + (f"ready-made|npm {wasm[h]}|{h}" if h in wasm else f"origin unknown|-|{h}"))
 open("/out/native-libs.txt", "w").write("\n".join(rows) + "\n")
 lock = json.load(open(src + "/glow-web/package-lock.json"))["packages"]; out = []
-open("/out/sdk.txt", "w").write("".join(f"{k[13:]} {p['version']}, source {p.get('resolved')}" for k, p in lock.items() if k.endswith("/breez-sdk-spark"))
-    + "".join(", {0} sha256 {3}".format(*r.split("|")) for r in rows if "spark_wasm" in r))
+s, = [f"{k[13:]} {p['version']}, source {p.get('resolved')}" for k, p in lock.items() if k.endswith("/breez-sdk-spark")]
+w, = [", {0} sha256 {3}".format(*r.split("|")) for r in rows if "spark_wasm" in r]
+open("/out/sdk.txt", "w").write(s + w)
 for n in os.environ["KEY_NPM"].split():
     # "file:" is a package committed in glow-web; its version means little.
     v = sorted({(p["version"] + (f" ({p['resolved'][5:]} in glow-web)" if p.get("resolved", "").startswith("file:") else ""), p.get("integrity", "-"))
