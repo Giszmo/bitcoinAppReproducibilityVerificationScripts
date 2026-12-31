@@ -91,7 +91,7 @@ BUILDLOCK_REV="010ccd795bc19e2d7dfedd09e06b8f7dd6706e41"      # ws-buildlock 0.5
 BUILDLOCK_SHA256="b6fd96c054761bece504948c85a2a51c05e29188dfcbc4765b01185ce436b21d"
 # Ready-made parts that touch keys, seeds or signatures; named in the notes.
 KEY_NPM="@breeztech/breez-sdk-spark bip39 @scure/bip32 @scure/base @noble/curves @noble/hashes crypto-browserify"
-KEY_MAVEN="net.java.dev.jna:jna androidx.credentials:credentials androidx.credentials:credentials-play-services-auth androidx.biometric:biometric androidx.security:security-crypto com.google.android.gms:play-services-auth com.google.android.gms:play-services-auth-blockstore com.google.crypto.tink:tink-android"
+KEY_MAVEN="net.java.dev.jna:jna androidx.credentials:credentials androidx.credentials:credentials-play-services-auth androidx.biometric:biometric androidx.security:security-crypto com.google.android.gms:play-services-auth com.google.android.gms:play-services-auth-blockstore com.google.crypto.tink:tink-android com.google.android.gms:play-services-fido"
 
 nov() { ws_no_verdict "$1"; }; inv() { ws_invalid "$1"; }   # exit 1 and 2, no YAML
 
@@ -231,7 +231,7 @@ RUN cd /tmp && curl -fsSL -o n.tar.xz https://nodejs.org/dist/v\${NODE}/node-v\$
   && unzip -q p.zip -d /opt/protoc && chmod -R a+rX /opt/protoc && rm n.tar.xz p.zip
 ENV RUSTUP_HOME=${RUN_HOME}/.rustup CARGO_HOME=${RUN_HOME}/.cargo ANDROID_NDK_HOME=${SDK_DIR}/ndk/\${NDK}
 ENV PATH=${RUN_HOME}/.cargo/bin:/opt/cargo-ndk/bin:/opt/node/bin:/opt/protoc/bin:\$PATH
-# cargo-ndk gets its own cache, so build-lock.json lists only what the app uses.
+# cargo-ndk gets its own cache, so build-lock.json leaves it out.
 RUN cd /tmp && curl -fsSL -o rustup-init https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init \\
   && echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  rustup-init" | sha256sum -c - && chmod +x rustup-init \\
   && ./rustup-init -y --no-modify-path --profile minimal --default-toolchain "\${RUST}" -c rustfmt -c clippy \\
@@ -425,7 +425,7 @@ if sys.argv[1] == "filter":
         for f in forms: line = line.replace(f, b"[API key hidden]")
         sys.stdout.buffer.write(line); sys.stdout.buffer.flush()
 else:
-    hits = seen = 0; parts = [k[i:i + 40].encode() for i in range(0, len(k) - 39, 40)]
+    hits = seen = 0; parts = [k[i:i + 40].encode() for i in range(len(k) - 39)]
     for top in sys.argv[2:]:
         for d, _, fs in os.walk(top) if os.path.isdir(top) else [(os.path.dirname(top), [], [os.path.basename(top)])]:
             for f in fs:
