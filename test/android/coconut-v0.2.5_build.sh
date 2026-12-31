@@ -94,9 +94,9 @@ GO_VERSION="1.26.4" RUST_VERSION="1.97.1" BSRC="/Users/doey/workspace/coconut_wa
 BUNDLETOOL_VERSION="1.18.3"
 BUNDLETOOL_URL="https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
 BUNDLETOOL_SHA256="a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
-BUILDLOCK_VERSION="0.5.1"
-BUILDLOCK_REV="010ccd795bc19e2d7dfedd09e06b8f7dd6706e41"
-BUILDLOCK_SHA256="b6fd96c054761bece504948c85a2a51c05e29188dfcbc4765b01185ce436b21d"
+BUILDLOCK_VERSION="0.5.2"
+BUILDLOCK_REV="a9a1d2d517f2ad0b4de1d1b93bc626d460b0735c"
+BUILDLOCK_SHA256="fe9e739e3ad485baea3610c347f5879d3e3a497450203316f52102614ede3c97"
 # Infers the package versions; its header says how.
 DEPS_URL="https://raw.githubusercontent.com/xrviv/bitcoinAppReproducibilityVerificationScripts/aabb849c483fc56b4a27cea6fa1220bef026efad/test/android/coconut-deps-v0.2.5.py"
 DEPS_SHA256="8d8d6ee62aea32cbad6f46d9a2bd09091aac8f9cc1b6ca0b83eaff56600385cb"
