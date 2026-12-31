@@ -143,7 +143,7 @@ MAC_RUNS="https://github.com/WalletScrutiny/ios-builds/actions/runs"
 BUILDLOCK_REV="a9a1d2d517f2ad0b4de1d1b93bc626d460b0735c"
 BUILDLOCK_SHA256="fe9e739e3ad485baea3610c347f5879d3e3a497450203316f52102614ede3c97"
 
-VERSION="" ARCH="" BTYPE="" OFFICIAL_BINARY="" MAC_DIR="" MAC_ARCH=""
+VERSION="" ARCH="" BTYPE="" OFFICIAL_BINARY="" MAC_DIR="" MAC_ARCH="" MAC_GAP=""
 OFFICIAL_HASH="" COMMIT="N/A" SIGNERS="N/A"
 
 usage() {
@@ -168,6 +168,7 @@ USAGE
 
 # Writes the YAML and the results block, then exits by the verdict.
 finish() {  # verdict notes diff-text
+    [[ -z "$MAC_GAP" ]] || ws_no_verdict "this run would give ${1}, but that is not written: ${MAC_GAP}. A macOS verdict needs the folder of a Mac run made with this file (--mac-clients)"
     ws_write_yaml "$1" "$2" "$OFFICIAL_HASH"
     ws_results_block "$APP_ID" "$SIGNERS" "$VERSION" N/A "$1" "$OFFICIAL_HASH" "$COMMIT" "$3"
     echo "Publish appHash (the official file as downloaded); other hashes above are evidence."
@@ -279,17 +280,20 @@ COMMIT="$WS_COMMIT" TAG_TYPE="$WS_TAG_TYPE"
 # ---- The clients from the Mac. They are only data here: nothing of them is started. ----
 MAC_NOTE="The macOS archives of this release were not tested in this run."
 if [[ -n "$MAC_ARCH" ]]; then
-    MAC_URL="" MAC_WARN=""
+    # A macOS verdict needs proof of where the client comes from: the record and the log of a Mac run of WalletScrutiny,
+    # made with this very file. Without them this run still builds and compares, and then ends with no verdict.
+    MAC_URL="" MAC_LOG="" l=""
     if [[ -f "$MAC_DIR/MAC_BUILD.json" ]]; then
         MAC_URL="$(sed -nE "s|^ *\"run_url\": \"(${MAC_RUNS//./\\.}/[0-9]+)\",?\$|\1|p" "$MAC_DIR/MAC_BUILD.json" | head -n 1)"
         l="$(sed -nE 's/^ *"script_sha256": "([0-9a-f]{64})",?$/\1/p' "$MAC_DIR/MAC_BUILD.json" | head -n 1)"
-        [[ "$l" == "$SCRIPT_SHA256" ]] || MAC_WARN="
-WARNING: the Mac client was not built with this file, but with a build script of sha256 ${l:-unknown}."
+        MAC_LOG="$(sed -nE 's/^ *"log_sha256": "([0-9a-f]{64})",?$/\1/p' "$MAC_DIR/MAC_BUILD.json" | head -n 1)"
     fi
-    [[ -f "$MAC_DIR/mac-job.log" ]] || MAC_WARN="$MAC_WARN
-WARNING: there is no log of the Mac run, so nothing here shows where the Mac client comes from."
-    [[ -n "$MAC_URL" ]] || MAC_WARN="$MAC_WARN
-WARNING: there is no link to a Mac run of WalletScrutiny."
+    if [[ -z "$MAC_URL" ]]; then MAC_GAP="there is no MAC_BUILD.json with a link to a Mac run of WalletScrutiny"
+    elif [[ "$l" != "$SCRIPT_SHA256" ]]; then MAC_GAP="the Mac run was made with another build script (sha256 ${l:-unknown}), not with this file"
+    elif [[ ! -f "$MAC_DIR/mac-job.log" ]]; then MAC_GAP="there is no log of the Mac run (mac-job.log)"
+    elif [[ "$(ws_sha256 "$MAC_DIR/mac-job.log")" != "$MAC_LOG" ]]; then MAC_GAP="mac-job.log is not the log that MAC_BUILD.json names"
+    fi
+    [[ -z "$MAC_GAP" ]] || ws_warn "No verdict will come out of this run: ${MAC_GAP}. It goes on, to show how the archives compare."
     for a in amd64 arm64; do
         [[ -f "$MAC_FILES/client-$a" ]] || continue
         cp -- "$MAC_FILES/client-$a" "in/client-$a"
@@ -300,10 +304,8 @@ WARNING: there is no link to a Mac run of WalletScrutiny."
         fi
         ws_ok "From the Mac: client-${a} sha256 ${h}"
     done
-    l="Only the Mac client was built on a GitHub-hosted Mac, outside our container, with release/macos-client.sh."
-    [[ -n "$MAC_URL" ]] || l="The Mac client was not built in this run. It was given to it as a finished file, which should come from release/macos-client.sh on a Mac."
-    MAC_NOTE="${l} All other programs were built in our container.
-Mac client: sha256 $(ws_sha256 "in/client-$MAC_ARCH")${MAC_URL:+, Mac run ${MAC_URL}}${MAC_WARN}"
+    MAC_NOTE="Only the Mac client was built on a GitHub-hosted Mac, outside our container, with release/macos-client.sh. All other programs were built in our container.
+Mac client: sha256 $(ws_sha256 "in/client-$MAC_ARCH"), Mac run ${MAC_URL}, sha256 of its log ${MAC_LOG}"
 fi
 
 # ---- Signatures, and the parts of the build that release.sh prepares. Before the long steps. ----
