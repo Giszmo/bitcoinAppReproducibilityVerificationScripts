@@ -19,13 +19,12 @@
 # API key: the build needs the developer's Breez API key. It is read from the official app, without network, and
 # never printed: logs are masked, and the key in a log or report means no verdict. A match proves nothing about
 # it. built/ holds it like the official app does: do not upload that folder.
-# Not rebuilt: the wallet SDK of the web part is a ready-made WebAssembly file, from npm or from an archive in
-# glow-web. The notes name it and every other ready-made part that touches keys, with versions.
+# Not rebuilt: the wallet SDK of the web part and other ready-made parts that touch keys. The notes name them.
 # Google Play's automatic protection (PairIP) is code Google adds after the build. It counts as a difference.
 # Accepted only with evidence: signature files, Google Play's stamp and its manifest entries, and a resources.arsc
 # that decodes to the same resources. In the app bundle only signature files.
 # A network, memory or tool failure gives no verdict; ftbfs needs a compiler error in the source.
-# Disk: about 40 GB. Provided as-is, for reproducible-build verification only; not a security audit.
+# Disk: about 15 GB. Provided as-is, for reproducible-build verification only; not a security audit.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
 SCRIPT_VERSION="v0.1.0"
@@ -445,7 +444,7 @@ bg "${CTX}/image.log" ws_ctr build --target build --build-arg "NDK=$(envv NDK)" 
   -t "$IMG" -f "${CTX}/Dockerfile" "$CTX" || nov "The build image could not be built (see ctx/image.log)."
 
 cat > "${CTX}/parts.py" <<'PARTS_END'
-# native-libs.txt: name|ready-made or built here|source|sha256 for each .so and .wasm in our bundle. key-parts.txt.
+# native-libs.txt: name|ready-made or built here|source|sha256
 import hashlib, json, os, re, sys, zipfile
 aab, src, gradle = sys.argv[1:4]; g = gradle + "/caches/modules-2/files-2.1"
 sha = lambda b: hashlib.sha256(b).hexdigest()
@@ -472,8 +471,10 @@ for e in sorted(z.namelist()):
         h = sha(z.read(e)); rows.append(f"{e.split('/')[-1]}|" + (f"ready-made|npm {wasm[h]}|{h}" if h in wasm else f"origin unknown|-|{h}"))
 open("/out/native-libs.txt", "w").write("\n".join(rows) + "\n")
 lock = json.load(open(src + "/glow-web/package-lock.json"))["packages"]; out = []
+open("/out/sdk.txt", "w").write("".join(f"{k[13:]} {p['version']}, source {p.get('resolved')}" for k, p in lock.items() if k.endswith("/breez-sdk-spark"))
+    + "".join(", {0} sha256 {3}".format(*r.split("|")) for r in rows if "spark_wasm" in r))
 for n in os.environ["KEY_NPM"].split():
-    # "file:" is a package committed in glow-web, with a version that may mean nothing.
+    # "file:" is a package committed in glow-web; its version means little.
     v = sorted({(p["version"] + (f" ({p['resolved'][5:]} in glow-web)" if p.get("resolved", "").startswith("file:") else ""), p.get("integrity", "-"))
         for k, p in lock.items() if k.endswith("node_modules/" + n) and "version" in p})
     out += [f"npm {n} {a}|{b}" for a, b in v] or [f"npm {n}: not used|-"]
@@ -678,7 +679,9 @@ ready="$(awk -F'|' '$2 != "built here" {sub(/^.*\//, "", $1); k = $1 " (" $3 ")"
 if [[ "$tot_un" -eq 0 ]]; then verdict="reproducible"; rc=0; head_line="BUILDS MATCH BINARIES"
 else verdict="not_reproducible"; rc=1; head_line="BUILDS DO NOT MATCH BINARIES"; fi
 totals="Totals: raw ${tot_raw}, accepted ${tot_acc}, unaccounted ${tot_un}"
+sdk="The web part's wallet SDK holds the keys, is ready-made and was not rebuilt by us: $(cat "${BLD}/sdk.txt")."
 notes="${APP_ID} ${vname} (versionCode ${vcode}; ${what}), built with the developer's CI steps, tool versions and paths.
+${sdk}
 ${revs}.
 Official ${main} SHA-256 ${app_hash}, signer ${signer}: ${sign_note}.
 Read from the official app, so a match proves nothing about them: the Breez API key and the versionCode.
@@ -687,7 +690,6 @@ ${totals}.
 ${pairip:+Google Play's automatic protection (PairIP) is in ${pairip}. Google adds that code after the developer's build; it counts as a difference.
 }Differing native libraries built from source here: $(libs_of built). Differing ready-made ones: $(libs_of ready). Missing in ours: $(libs_of not).
 Ready-made native and WebAssembly files, not rebuilt: ${ready:-none}.
-The wallet SDK of the web part, which holds the keys, is ready-made and not rebuilt: $(sed -n '1s/|.*//p' "${BLD}/key-parts.txt").
 Ready-made packages that touch keys, not rebuilt: $(sed 's/|.*//' "${BLD}/key-parts.txt" | grep -v ': not used$' | paste -sd';' | sed 's/;/; /g').
 Libraries committed in the source: $(paste -sd';' "${BLD}/committed-libs.txt" | sed 's/^$/none/')."
 printf '%s\n' "$notes" > "${META}/notes.txt"
@@ -699,11 +701,12 @@ echo
 ws_results_block "$APP_ID" "$signer" "$vname" "$vcode" "$verdict" "$app_hash" "$commit" "${head_line}
 ${files_lines}${totals}
 
+${sdk}
+
 ${revision_block}"
 echo
 echo "Hash legend: appHash = SHA-256 of the official ${main} (publish this one). Hashes in the Diff lines: our unsigned files."
-echo "Ready-made parts: native-libs.txt and key-parts.txt in ${BLD}"
 [[ -z "$BUILD_LOCK_FILE" ]] || echo "build-lock.json (attach as output file): ${BUILD_LOCK_FILE}"
 echo "Do not upload ${BLD}: our files hold the API key."
-echo "Full lists of differences: ${CMP}/diff_*.txt"
+echo "All differences: ${CMP}/diff_*.txt"
 exit "$rc"
