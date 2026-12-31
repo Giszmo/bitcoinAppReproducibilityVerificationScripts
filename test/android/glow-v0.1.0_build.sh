@@ -461,7 +461,7 @@ for d, _, fs in os.walk(src + "/glow-web/node_modules"):
     for f in fs:
         if f.endswith(".wasm"):
             p = os.path.join(d, f); wasm.setdefault(sha(open(p, "rb").read()), os.path.relpath(p, src + "/glow-web/node_modules"))
-z = zipfile.ZipFile(aab); rows = []
+z = zipfile.ZipFile(aab); rows = []; dep = z.read("BUNDLE-METADATA/com.android.tools.build.libraries/dependencies.pb")
 for e in sorted(z.namelist()):
     if e.startswith("base/lib/"):
         k = e[9:]
@@ -478,9 +478,8 @@ for n in os.environ["KEY_NPM"].split():
         for k, p in lock.items() if k.endswith("node_modules/" + n) and "version" in p})
     out += [f"npm {n} {a}|{b}" for a, b in v] or [f"npm {n}: not used|-"]
 for n in os.environ["KEY_MAVEN"].split():
-    p = os.path.join(g, *n.split(":")); vs = sorted(os.listdir(p)) if os.path.isdir(p) else []
-    vs = [v for v in vs if any(f.endswith((".aar", ".jar")) for _, _, fs in os.walk(os.path.join(p, v)) for f in fs)]
-    out += [f"Maven {n} {v}|-" for v in vs] or [f"Maven {n}: not used|-"]
+    q, a = n.encode().split(b":"); m = re.search(rb"\n.%b\x12.%b\*.([\w.+-]+)" % (q, a), dep, re.S)
+    out += [f"Maven {n} {m[1].decode()}|-" if m else f"Maven {n}: not used|-"]
 open("/out/key-parts.txt", "w").write("\n".join(out) + "\n")
 sys.exit(0 if any(r.split("|")[1] == "built here" for r in rows) else 1)
 PARTS_END
@@ -687,7 +686,8 @@ ${pair_notes%; }.
 ${totals}.
 ${pairip:+Google Play's automatic protection (PairIP) is in ${pairip}. Google adds that code after the developer's build; it counts as a difference.
 }Differing native libraries built from source here: $(libs_of built). Differing ready-made ones: $(libs_of ready). Missing in ours: $(libs_of not).
-Ready-made native and WebAssembly files, not rebuilt: ${ready:-none}. The one from @breeztech/breez-sdk-spark is the wallet SDK that holds the keys in the web part.
+Ready-made native and WebAssembly files, not rebuilt: ${ready:-none}.
+The wallet SDK of the web part, which holds the keys, is ready-made and not rebuilt: $(sed -n '1s/|.*//p' "${BLD}/key-parts.txt").
 Ready-made packages that touch keys, not rebuilt: $(sed 's/|.*//' "${BLD}/key-parts.txt" | grep -v ': not used$' | paste -sd';' | sed 's/;/; /g').
 Libraries committed in the source: $(paste -sd';' "${BLD}/committed-libs.txt" | sed 's/^$/none/')."
 printf '%s\n' "$notes" > "${META}/notes.txt"
