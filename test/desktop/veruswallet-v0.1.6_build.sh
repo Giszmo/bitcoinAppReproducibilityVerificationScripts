@@ -1,9 +1,9 @@
 #!/bin/bash
 #
 # veruswallet_build.sh - Verus Desktop (Linux AppImage) Reproducible Build Verifier
-# Version: v0.1.5
+# Version: v0.1.6
 # Last modified by: Danny Garcia, Carol (Buzz), Claude Code
-# Last modified on: 2026-12-25
+# Last modified on: 2026-12-31
 # Organization: WalletScrutiny.com
 # Project: https://github.com/VerusCoin/Verus-Desktop
 # LICENSE: MIT License
@@ -42,7 +42,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="v0.1.5"
+SCRIPT_VERSION="v0.1.6"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | cut -d' ' -f1)" || true
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -107,8 +107,8 @@ VERUS_IMAGE="docker.io/asherd/verus-builders@sha256:f06e3f6e809f450143d4a00861a3
 FOCAL_IMAGE="docker.io/library/ubuntu@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214"   # 20.04
 UBU_SNAP="20260825T000000Z"   # snapshot.ubuntu.com for the Komodo image: holds gcc-9 9.4.0-1ubuntu1~20.04.2, as the official komodod says
 YARN_VERSION="1.22.22"
-BUILDLOCK_REV="d2bf8a242fd9cc7a3d050d8060c191f04ad31ae8"   # ws-buildlock 0.5.0
-BUILDLOCK_SHA256="b927cb139ee3c2e3f8c8129ee80d28a09a368221d758366fbcb96a9726a7e17f"
+BUILDLOCK_REV="010ccd795bc19e2d7dfedd09e06b8f7dd6706e41"   # ws-buildlock 0.5.1
+BUILDLOCK_SHA256="b6fd96c054761bece504948c85a2a51c05e29188dfcbc4765b01185ce436b21d"
 APP_DIR="/verus-desktop"   # neutral: upstream publishes no build path
 VERUS_DIR="/verus"   # upstream's folder, read from the official verusd; allowed for verusd only (Luis, 2026-12-19) and always reported
 NEUTRAL_DIR="/build"   # second verusd build, evidence only; as long as /verus, so nothing in the files moves
@@ -148,7 +148,14 @@ set_pins() {
             VERUS_REL="https://github.com/VerusCoin/VerusCoin/releases/download/v1.3.0-3/Verus-CLI-Linux-v1.3.0-3-x86_64.tgz"
             VERUS_REL_SHA="be2545c1174869d935e4a9f6f08c328f148db48959e44506216dcd4477bd87e3"
             ;;
-        *) ws_invalid "Verus Desktop ${1} is not pinned in this script (known: 1.3.0, 1.3.0-1, 1.3.0-3); its daemon versions must be read from that release first" ;;
+        1.3.0-4)   # only verusd moved again; Komodo and Pirate files are byte-identical to the 1.3.0-3 app's
+            set_pins 1.3.0
+            DESKTOP_REF="v1.3.0-4" DESKTOP_COMMIT="54d5e227234f5906243ae342fbe4e531d3e8c303"
+            VERUS_REF="v1.3.0-4" VERUS_COMMIT="f2a46339e93b99e85cc94d3dc156523cafe1837f"
+            VERUS_REL="https://github.com/VerusCoin/VerusCoin/releases/download/v1.3.0-4/Verus-CLI-Linux-v1.3.0-4-x86_64.tgz"
+            VERUS_REL_SHA="039f3c8dd9177eb4dd163045be4435e0cafb900456b1f94e3921269bbeef4349"
+            ;;
+        *) ws_invalid "Verus Desktop ${1} is not pinned in this script (known: 1.3.0, 1.3.0-1, 1.3.0-3, 1.3.0-4); its daemon versions must be read from that release first" ;;
     esac
 }
 VERUS_REPO="https://github.com/VerusCoin/VerusCoin.git"
@@ -162,7 +169,7 @@ veruswallet_build.sh - Verus Desktop (Linux x86_64) reproducible build verificat
 
 Usage: veruswallet_build.sh --version VERSION [--type appimage|verusd|komodod|pirated] [--binary FILE|DIR] [--arch x86_64-linux-gnu]
 
-  --version  Verus Desktop version, e.g. 1.3.0-3 (required); it fixes the daemon versions too
+  --version  Verus Desktop version, e.g. 1.3.0-4 (required); it fixes the daemon versions too
   --type     appimage (default): Verus-Desktop-Linux-vX.Y.Z-x86_64.tgz, AppImage inside
              verusd:  the Verus-CLI-Linux-v*-x86_64.tgz release the app bundles; built in upstream's
                       folder /verus, then again in /build to show what the folder changes
@@ -172,8 +179,8 @@ Usage: veruswallet_build.sh --version VERSION [--type appimage|verusd|komodod|pi
              from GitHub. Daemon releases must match the sha256 pinned here.
   --arch     x86_64-linux-gnu (only)
 
-One --type per run, each with its own verdict. Needs podman or docker. With 10 jobs, 1.3.0-1 took
-about 5 minutes for the app and 12 for one verusd compile (verusd compiles twice); WS_JOBS sets
+One --type per run, each with its own verdict. Needs podman or docker. With 10 jobs, 1.3.0-3 took
+about 5 minutes for the app and 28 for verusd (it compiles twice; 14 GB of disk); WS_JOBS sets
 the jobs. The report ends with the disk space used. Writes COMPARISON_RESULTS.yaml next to the
 script; the workspace is a new folder in the current directory.
 Exit: 0 reproducible, 1 not reproducible/ftbfs/no verdict, 2 bad parameters.
@@ -398,14 +405,11 @@ EOD
                 "$APP_ID" "$APP_VERSION" "$COMMIT" "$APP_TYPE" > "$W/out/build-lock.log" 2>&1 \
                 && grep -q "\"commit\":\"${COMMIT}\"" "$W/bl-staging/build-lock.json" 2>/dev/null; then
                 local n; n="$(tools 'python3 -c "import json, sys; d = json.load(open(sys.argv[1])); print(len(d.get(\"lockfiles\") or []), len(d.get(\"artifacts\") or []))" "$1"' /w/bl-staging/build-lock.json 2>/dev/null || true)"
-                if [[ "$n" == "0 0" ]]; then
-                    BL_NOTE="none: ${REF} has no lockfile that ws-buildlock reads"
-                    rm -rf -- "$W/bl-staging"; echo "Build record: ${BL_NOTE}"
-                else
-                    mv -T "$W/bl-staging" "$W/build-lock"
-                    BL_NOTE="build-lock/build-lock.json, sha256 $(ws_sha256 "$W/build-lock/build-lock.json"), lockfiles: ${n% *}, artifacts: ${n#* }"
-                    ws_ok "$BL_NOTE"
-                fi
+                mv -T "$W/bl-staging" "$W/build-lock"
+                BL_NOTE="build-lock/build-lock.json, sha256 $(ws_sha256 "$W/build-lock/build-lock.json"), lockfiles: ${n% *}, artifacts: ${n#* }"
+                # An empty record is kept: the verification form asks for the file (Danny, 2026-12-25).
+                [[ "$n" != "0 0" ]] || BL_NOTE+=$'\n'"  It is empty because ${REF} has no lockfile that ws-buildlock reads. That does not mean there are no dependencies."
+                ws_ok "$BL_NOTE"
             else ws_warn "No usable build-lock.json; see $W/out/build-lock.log"; fi
         else ws_warn "build-lock skipped: no ws-buildlock.sh with sha256 ${BUILDLOCK_SHA256}"; fi
     fi
@@ -665,7 +669,7 @@ daemon_verdict() {
 }
 
 report() {
-    local notes what
+    local notes what taken
     [[ "$VERDICT" != ftbfs ]] || DIFF_TEXT="${FAIL_STEP} failed: ${FAIL_LINE:-see the log}"
     case "$APP_TYPE" in
         appimage) what="Verus Desktop ${APP_VERSION} AppImage (${DESKTOP_REF}, ${COMMIT}), built around the official daemon releases
@@ -678,7 +682,15 @@ Verdict: the official AppImage against ours, byte for byte (ours: ${BUILT_HASH})
     esac
     [[ "$APP_TYPE" == appimage ]] || what+="
 Verdict: every file of the release with a source, byte for byte: ${CMP_MATCH} match, ${CMP_DIFF} differ or missing. No source, not verified: ${CMP_NOSRC:-none}."
-    notes="${what}"
+    # Said openly in every run: what no public recipe names, so we read it from the official files.
+    case "$APP_TYPE" in
+        appimage) taken="Debian 11 (the native addon names its GCC 10.2.1-6), Electron's headers for that addon (Node's give another file) and which daemon releases the app bundles. No content or file mode is copied from the official AppImage." ;;
+        verusd) taken="the build folder ${VERUS_DIR}, the 7-character commit in the version (core.abbrev 7) and strip --strip-debug." ;;
+        komodod) taken="Ubuntu 20.04 (komodod names its GCC 9.4.0-1ubuntu1~20.04.2) and the plain strip." ;;
+        pirated) taken="the version suffix ${ARRR_SUFFIX}, from the release's file name." ;;
+    esac
+    taken="Read from the official files, because no public recipe names it: ${taken}"
+    notes="${what}"$'\n'"${taken}"
     [[ -z "$FOLDER_NOTE" ]] || notes+=$'\n'"${FOLDER_NOTE}"
     [[ -z "$EXTRA" ]] || notes+=$'\n'"${EXTRA}"
     [[ "$VERDICT" != ftbfs ]] || notes+=$'\n'"${DIFF_TEXT}"
@@ -698,6 +710,7 @@ Verdict: every file of the release with a source, byte for byte: ${CMP_MATCH} ma
         verusd) echo "Image: ${VERUS_IMAGE}" ;;
         *) echo "Image: ${FOCAL_IMAGE}" ;;
     esac
+    echo "$taken"
     echo "Build record: ${BL_NOTE}"
     echo "----- Phase times -----"
     printf '%s' "$PHASE_TIMES"
