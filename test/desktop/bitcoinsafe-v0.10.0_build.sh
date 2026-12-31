@@ -222,6 +222,13 @@ def squashfs_offset(f):   # the end of the ELF's loaded segments, then the first
     off, = struct.unpack_from("<Q", d, 0x20); size, n = struct.unpack_from("<HH", d, 0x36)
     end = max(sum(struct.unpack_from("<Q", d, off + i * size + k)[0] for k in (8, 32)) for i in range(n) if struct.unpack_from("<I", d, off + i * size)[0] == 1)
     return d.index(b"hsqs", end)
+def runtime_sha(b):   # without the payload's MD5, which appimagetool writes into the runtime's .digest_md5 section
+    b = bytearray(b); off, = struct.unpack_from("<Q", b, 0x28); size, n, names = struct.unpack_from("<HHH", b, 0x3A)
+    base, = struct.unpack_from("<Q", b, off + names * size + 24)
+    for i in range(n):
+        name, = struct.unpack_from("<I", b, off + i * size); o, z = struct.unpack_from("<QQ", b, off + i * size + 24)
+        if b[base + name:base + name + 12] == b".digest_md5\0": b[o:o + z] = bytes(z)
+    return hashlib.sha256(b).hexdigest()
 def appimage(p, who):
     out = {"(gzip header)": (open(p, "rb").read(10).hex(), "", 0)}; img = TMP + "/" + who + ".AppImage"
     with tarfile.open(p) as t:
@@ -232,9 +239,9 @@ def appimage(p, who):
         with open(img, "wb") as o: shutil.copyfileobj(t.extractfile(m[0]), o)
     n = squashfs_offset(img); d = TMP + "/" + who
     with open(img, "rb") as f:
-        r = hashlib.sha256(f.read(n)).hexdigest(); s = sha(f)
+        r = runtime_sha(f.read(n)); s = sha(f)
     out["(AppImage runtime)"] = (r, "", 0); out["(squashfs image)"] = (s, "", 0)
-    facts.append("AppImage runtime, %s: sha256 %s" % (who, r))
+    facts.append("AppImage runtime without its payload checksum, %s: sha256 %s" % (who, r))
     subprocess.run(["unsquashfs", "-q", "-n", "-no-xattrs", "-d", d, "-o", str(n), img], check=True, stdout=subprocess.DEVNULL)
     os.unlink(img)
     for top, ds, fs in os.walk(d):
@@ -289,6 +296,8 @@ import sys, tomllib
 win, nat, git = sys.argv[1] == "wine", set(), []
 for p in tomllib.load(open("src/poetry.lock", "rb"))["package"]:
     if "main" not in p.get("groups", ["main"]): continue
+    m = p.get("markers", ""); m = m.get("main", "") if isinstance(m, dict) else m
+    if 'sys_platform == "darwin"' in m and " or " not in m: continue   # kept for macOS only
     s = p.get("source", {})
     if s.get("type") == "git": git.append("%s %s" % (p["name"], s["resolved_reference"][:12]))
     f = [x["file"] for x in p.get("files", [])]
@@ -510,6 +519,7 @@ if [[ "$RC" != 0 ]]; then
 else
   OUR_FILE="$(tools 'shopt -s nullglob; f=(src/dist/$1); [ "${#f[@]}" = 1 ] && [ -s "${f[0]}" ] && cp "${f[0]}" built/ && echo "${f[0]##*/}"' "$OURS_GLOB")" \
     || ws_no_verdict "the build ended without exactly one ${OURS_GLOB} in dist/. See $W/build.log"
+  [[ "$OUR_FILE" == "$FILE" ]] || ws_no_verdict "the build named its file ${OUR_FILE}, not ${FILE}: the checkout was not the clean tag. See $W/build.log"
   OUR_SHA="$(ws_sha256 "$W/built/$OUR_FILE")"
   [[ "$OUR_SHA" =~ ^[0-9a-f]{64}$ ]] || ws_no_verdict "could not hash the built file"
 fi
