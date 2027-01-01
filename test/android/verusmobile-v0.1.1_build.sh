@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# verusmobile-v0.1.0_build.sh - Verus Mobile (verus.io) Android reproducible build verification
-# Version:          v0.1.0
+# verusmobile-v0.1.1_build.sh - Verus Mobile (verus.io) Android reproducible build verification
+# Version:          v0.1.1
 # Last modified by: Claude Opus 5.6 for Danny Garcia
-# Last modified on: 2026-12-31
+# Last modified on: 2027-01-01
 # Organization:     WalletScrutiny.com
 # App IDs:          com.verusmobile (GitHub release APK, universal)
 #                   org.autonomoussoftwarefoundation.verusmobile.android (Google Play split set)
@@ -18,8 +18,8 @@
 # Changelog: script-notes/android/com.verusmobile/changelog.md
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library.
 
-SCRIPT_NAME="verusmobile-v0.1.0_build.sh"
-SCRIPT_VERSION="v0.1.0"
+SCRIPT_NAME="verusmobile-v0.1.1_build.sh"
+SCRIPT_VERSION="v0.1.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -314,7 +314,8 @@ done
 A="${W}/home/Verus-Mobile" D="${W}/home/verus-android-wallet-sdk"
 
 ws_section "SOURCE (fetched in a container)"
-# The checkouts keep no .git: the official APKs say "NO_SUPPORTED_VCS_FOUND" (version-control-info).
+# The build sees no .git: the official APKs say "NO_SUPPORTED_VCS_FOUND" (version-control-info). The app's
+# git data waits in ${W}/git-data, which the build container does not mount, until the build record needs it.
 # shellcheck disable=SC2046
 ctr clone "${W}/clone.log" $(ws_user_flags) -e HOME=/tmp -v "${W}:/w" -w /w/home --entrypoint sh "$WS_IMG" -c '
   set -eu
@@ -337,7 +338,7 @@ ctr clone "${W}/clone.log" $(ws_user_flags) -e HOME=/tmp -v "${W}:/w" -w /w/home
   [ "${#p}" -eq 40 ] || exit 30
   echo "$p" > /w/wallet-sdk-commit.txt; cd ..
   get verus-android-wallet-sdk "$4" "$p"; git -C verus-android-wallet-sdk checkout -q "$p"
-  rm -rf Verus-Mobile/.git verus-android-wallet-sdk/.git
+  mv Verus-Mobile/.git /w/git-data; rm -rf verus-android-wallet-sdk/.git
 ' sh "$TAG" "$COMMIT" "$REPO_URL" "$WSDK_URL" "$MAVEN_REL" \
   || nov "Could not fetch the source: ${REF} or the wallet SDK commit it names is missing, or the network failed (see ${W}/clone.log)."
 want="$COMMIT"; COMMIT="$(cat "${W}/commit.txt" 2>/dev/null || true)"; WSDK_COMMIT="$(cat "${W}/wallet-sdk-commit.txt" 2>/dev/null || true)"
@@ -483,12 +484,16 @@ if [[ -n "$ftbfs_note" ]]; then
 fi
 
 ws_section "BUILD RECORD (ws-buildlock, verdict unaffected)"
+# The app ID is our page's in both modes: the site refuses a build-lock.json with another one, such as
+# the GitHub APK's com.verusmobile. With the git data back, the tool also lists the committed binaries.
 BUILD_LOCK_FILE=""; BL_SH="${W}/tools/ws-buildlock.sh"; bl_rc=0
+mv "${W}/git-data" "${A}/.git" || ws_warn "Could not put the git data back for the build record."
 if ws_dl "https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/${BUILDLOCK_REV}/scripts/rb/ws-buildlock.sh" "$BL_SH" \
    && [[ "$(ws_sha256 "$BL_SH")" == "$BUILDLOCK_SHA256" ]]; then
   ctr lock "${W}/build-lock.log" --user 0 -v "${W}/build-lock:/build-lock" -v "${BL_SH}:/ws-buildlock.sh:ro" -v "${W}/home/.gradle:/g:ro" \
-    -v "${A}:/src:ro" --entrypoint bash "$TOOLS_IMG" /ws-buildlock.sh --out /build-lock --gradle-home /g --src /src \
-    --app-id "$APP_ID" --version "$VERSION" --platform android --commit "$COMMIT" > /dev/null || bl_rc=$?
+    -v "${A}:/src:ro" -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src --entrypoint bash "$TOOLS_IMG" /ws-buildlock.sh --out /build-lock --gradle-home /g --src /src \
+    --app-id "$PLAY_ID" --version "$VERSION" --platform android --commit "$COMMIT" > /dev/null || bl_rc=$?
+  grep -F '[WARN]' "${W}/build-lock.log" || true   # the tool's own warnings, if any
   if [[ "$bl_rc" -eq 0 && -s "${W}/build-lock/build-lock.json" ]] && grep -q '"ecosystem": *"gradle"' "${W}/build-lock/build-lock.json"; then
     BUILD_LOCK_FILE="${W}/build-lock/build-lock.json"; ws_ok "build-lock.json: ${BUILD_LOCK_FILE} (sha256 $(ws_sha256 "$BUILD_LOCK_FILE"))"
     grep -q '"ecosystem": *"npm"' "$BUILD_LOCK_FILE" || ws_warn "build-lock.json lists no JavaScript packages."
