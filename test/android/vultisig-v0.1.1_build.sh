@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# vultisig-v0.1.0_build.sh - reproducible-build check of Vultisig (com.vultisig.wallet) for Android
-# Version:          v0.1.0
+# vultisig-v0.1.1_build.sh - reproducible-build check of Vultisig (com.vultisig.wallet) for Android
+# Version:          v0.1.1
 # Organization:     WalletScrutiny.com
 # Last modified by: Claude Opus 5.6 for Danny Garcia
-# Last modified on: 2026-12-25
+# Last modified on: 2027-01-01
 # Project:          https://github.com/vultisig/vultisig-android
 # License: MIT. Changelog: script-notes/android/com.vultisig.wallet/changelog.md
 #
@@ -20,8 +20,10 @@
 # - Accepted, everything else counts: root signature files and stamp-cert-sha256 that only the official APK has;
 #   the meta-data Google Play adds to the manifest, by exact name and value; resources.arsc if only typesCount
 #   differs and it equals the real number of type chunks.
-# - Ready-made libraries (app/libs, Trust Wallet Core) are listed with their sha256, not rebuilt yet (#1034);
-#   those in the repository are hashed before the build runs.
+# - Closed libraries: dkls, goschnorr and dilithium (app/libs) create the keys and sign, and their source is not
+#   public. Our build puts in the same files, so they are named first in the notes and don't change the verdict.
+# - Other ready-made libraries (mobile-tss-lib, Trust Wallet Core) are listed, not rebuilt yet (#1034). All are
+#   listed with their sha256; those in the repository are hashed before the build runs.
 # Env GITHUB_TOKEN: a classic token with read:packages and nothing else, for Trust Wallet Core on GitHub Packages.
 # It reaches the build container by name, as GH_TOKEN. The log is masked and the workspace searched for it at exit.
 # Library ws-rb-core (#1023); build-lock.json (#1000) never changes the verdict. A network or tool failure gives
@@ -30,7 +32,7 @@
 # security audit. Use only where authorized and lawful.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_VERSION="v0.1.0"
+SCRIPT_VERSION="v0.1.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"; SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
 echo "$(basename "$SCRIPT_PATH") $SCRIPT_VERSION sha256:${SCRIPT_SHA256}"
@@ -83,8 +85,8 @@ BUNDLETOOL_VERSION="1.18.3"                                                     
 BUNDLETOOL_SHA256="a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
 APKTOOL_VERSION="3.0.3"
 APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423"
-BUILDLOCK_REV="d2bf8a242fd9cc7a3d050d8060c191f04ad31ae8"                               # ws-buildlock 0.5.0
-BUILDLOCK_SHA256="b927cb139ee3c2e3f8c8129ee80d28a09a368221d758366fbcb96a9726a7e17f"
+BUILDLOCK_REV="7bbfddeced309af0ceef550c7b7254df2ad19bec"                               # ws-buildlock 0.5.3
+BUILDLOCK_SHA256="8e5e50a4aea6d1b2db3399528151b92cb5573c9abdbe41fcd079dfb9759cedfd"
 BUILD_TIMEOUT=14400                                                                    # seconds; ABS stops a job at 6 h
 
 nov() { ws_no_verdict "$1"; }   # says nothing about the source: no YAML
@@ -584,8 +586,16 @@ else
   ws_warn "No usable build-lock.json (exit ${bl_rc}, ${n_lock} Gradle entries, token search ${scan}; see ${WS}/record)"
 fi
 work libs --network none "$IMG" python3 /work/ctx/worker.py libs || nov "Could not list the ready-made libraries."
-own_note="Ready-made libraries in the app, not rebuilt yet (#1034):
-$(cat "${WS}/build/ready-made.txt")" || nov "No list of the ready-made libraries."
+# Named only if the source has them, so the note stays true for other versions.
+closed_re='/(dkls|goschnorr|dilithium)[^/]* SHA-256 '
+closed="$(grep -E "$closed_re" "${WS}/build/ready-made.txt")" || [[ $? -eq 1 ]] || nov "No list of the closed libraries."
+others="$(grep -vE "$closed_re" "${WS}/build/ready-made.txt")" || [[ $? -eq 1 ]] || nov "No list of the ready-made libraries."
+own_note=""
+[[ -z "$closed" ]] || own_note="Closed libraries: these create the keys and sign. Their source is not public (last checked 2027-01-01), so nobody outside can rebuild or check them. Our build puts in the same files from the repository; they don't change the verdict.
+${closed}
+"
+own_note+="Other ready-made libraries in the app, not rebuilt yet (#1034):
+${others:-none}"
 ws_info "$own_note"
 
 ws_section "Comparison"
@@ -598,11 +608,11 @@ case "$verdict" in
   *) nov "Unknown comparison result '${verdict}'." ;;
 esac
 summary="$(cat "${WS}/comparison/summary.txt")" || nov "The comparison left no summary."
-ws_write_yaml "$verdict" "${APP_ID} ${vname} (versionCode ${vcode}). ${channel}.
+ws_write_yaml "$verdict" "${own_note}
+${APP_ID} ${vname} (versionCode ${vcode}). ${channel}.
 ${source_lines}
 ${summary}
-Accepted: signature files and the source stamp that only the official APK has; meta-data Google Play adds to the manifest; resources.arsc if only typesCount differs and holds the real number.
-${own_note}" "${YAML_HASHES[@]}"
+Accepted: signature files and the source stamp that only the official APK has; meta-data Google Play adds to the manifest; resources.arsc if only typesCount differs and holds the real number." "${YAML_HASHES[@]}"
 echo
 ws_results_block "$APP_ID" "$signer" "$vname" "$vcode" "$verdict" "$app_hash" "$commit" "${head_line}
 $(cat "${WS}/comparison/block.txt")
