@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
-# coconut-v0.2.4_build.sh - Coconut Wallet (onl.coconut.wallet) Android reproducible build verification
-# Version:          v0.2.4
+# coconut-v0.2.5_build.sh - Coconut Wallet (onl.coconut.wallet) Android reproducible build verification
+# Version:          v0.2.5
 # Last modified by: Claude Opus 5.6 for Danny Garcia
-# Last modified on: 2026-12-30
+# Last modified on: 2026-12-31
 # Organization:     WalletScrutiny.com
 # App ID:           onl.coconut.wallet
 # Project:          https://github.com/noncelab/coconut_wallet
 # Disclaimer: provided as-is, without warranty. Review before running. This is not a security audit.
 # Steps: read the official Google Play splits; clone tag v<version>; build a toolchain image with the tag's
-#   Flutter and the Go and Rust versions named in the official libraries; infer the package versions
-#   (upstream has no lock files; coconut-deps, fetched by sha256, says how); run upstream's release lane (android/fastlane/Fastfile)
-#   in the folder the official libraries name; render with bundletool; compare every ZIP entry.
+#   Flutter and the Go and Rust versions named in the official libraries; take the package versions
+#   from upstream's lock files, else infer them (coconut-deps, fetched by sha256, says how); run upstream's release lane
+#   (android/fastlane/Fastfile) in the folders the official libraries name; render with bundletool; compare every ZIP entry.
 #   Library ws-rb-core (#1023); build-lock.json (#1000).
 #   Not public: the .env files, taken from the official APK, and google-services.json, made from its mainnet.env.
 #   Their values are never shown, and a match says nothing about them.
 #   WS_KEEP=1 keeps images, containers and sources. WS_MIN_FREE_GB: free GB asked for (default 50).
 # Changelog: script-notes/android/onl.coconut.wallet/changelog.md
 # Exit: 0 reproducible; 1 not reproducible or no verdict; 2 invalid input or no library. A failed build is no
-#   verdict: without upstream lock files, the cause can be a package version this script chose.
+#   verdict: the cause can be a package version this script chose.
 
-SCRIPT_NAME="coconut-v0.2.4_build.sh"
-SCRIPT_VERSION="v0.2.4"
+SCRIPT_NAME="coconut-v0.2.5_build.sh"
+SCRIPT_VERSION="v0.2.5"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -89,17 +89,17 @@ WS_IMG="docker.io/walletscrutiny/android@sha256:eabd60543f19831feef6db22e9a1ada0
 # python:3.13-slim: reads the version lists and compares the APKs.
 PY_IMG="docker.io/library/python@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534"
 APT_SNAPSHOT="20261220T000000Z"
-# Used only when the official libraries name none; these are the values in the official 1.3.0.
-GO_VERSION="1.26.4" RUST_VERSION="1.97.1" BSRC="/Users/doey/workspace/coconut_wallet-worktrees/wallet-develop"
+# Used only when the official libraries name none; these are the values in the official 1.3.1.
+GO_VERSION="1.26.4" RUST_VERSION="1.97.1" BSRC="/Users/doey/workspace/coconut_wallet"
 BUNDLETOOL_VERSION="1.18.3"
 BUNDLETOOL_URL="https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
 BUNDLETOOL_SHA256="a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
-BUILDLOCK_VERSION="0.5.1"
-BUILDLOCK_REV="010ccd795bc19e2d7dfedd09e06b8f7dd6706e41"
-BUILDLOCK_SHA256="b6fd96c054761bece504948c85a2a51c05e29188dfcbc4765b01185ce436b21d"
+BUILDLOCK_VERSION="0.5.2"
+BUILDLOCK_REV="a9a1d2d517f2ad0b4de1d1b93bc626d460b0735c"
+BUILDLOCK_SHA256="fe9e739e3ad485baea3610c347f5879d3e3a497450203316f52102614ede3c97"
 # Infers the package versions; its header says how.
-DEPS_URL="https://raw.githubusercontent.com/xrviv/bitcoinAppReproducibilityVerificationScripts/6838191bf76723270c5929b968ae8a0def23a37b/test/android/coconut-deps-v0.2.4.py"
-DEPS_SHA256="bd99e72b4a7ef91965767c74d5b97c29e828847bf1021ec9f8ead4456cb61779"
+DEPS_URL="https://raw.githubusercontent.com/xrviv/bitcoinAppReproducibilityVerificationScripts/aabb849c483fc56b4a27cea6fa1220bef026efad/test/android/coconut-deps-v0.2.5.py"
+DEPS_SHA256="8d8d6ee62aea32cbad6f46d9a2bd09091aac8f9cc1b6ca0b83eaff56600385cb"
 PLATFORM="linux/amd64"
 MIN_FREE_GB="${WS_MIN_FREE_GB:-50}"
 
@@ -329,7 +329,9 @@ if mode == 'info':
     print('dart', *found(libs.get('libflutter.so', b''), TOOLS[4]))
     print('go', *found(libs.get('libgojni.so', b''), rb'\bgo(1\.[0-9]+(?:\.[0-9]+)?)(?![0-9.])'))
     print('rust', *found(libs.get('libtrezor_bridge.so', b''), rb'rustc version ([0-9]+\.[0-9]+\.[0-9]+)'))
-    print('folder', *found(b'\0'.join(libs.values()), rb'/(?:Users|home)/[\w./-]{1,120}?(?=/(?:rust/trezor-connect-rs|\.dart_tool)/)'))
+    F, T = rb'/(?:Users|home)/[\w./-]{1,120}?(?=/(?:rust/trezor-connect-rs|\.dart_tool)/)', 'libtrezor_bridge.so'
+    t = found(libs.get(T, b''), F); print('tfolder', *t)
+    print('folder', *(found(b'\0'.join(d for s, d in libs.items() if s != T), F) or t))
     print('date', *found(libs.get('libapp.so', b''), rb'(?<![0-9.])20[0-9]{2}\.[01][0-9]\.[0-3][0-9](?![0-9.])'))
     print('pairip', *sorted(pip)); sys.exit()
 if mode == 'pins':  # FLUTTER GO: the Flutter commit and Dart version, and Go's sha256, as published
@@ -388,7 +390,10 @@ pick() {  # pick VAR VALUE PATTERN NAME: the official value, or the default with
 pick GO_VERSION "$(val go)" '^1(\.[0-9]+){1,2}$' "Go version"
 pick RUST_VERSION "$(val rust)" '^1(\.[0-9]+){2}$' "Rust version for the Trezor library"
 pick BSRC "$(val folder)" '^/(Users|home)/[A-Za-z0-9_-]+(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$' "build folder"
-DEVHOME="$(cut -d/ -f1-3 <<< "$BSRC")" OUT="${BSRC}/build/app/outputs/bundle/mainnetRelease/app-mainnet-release.aab"
+DEVHOME="$(cut -d/ -f1-3 <<< "$BSRC")" TSRC="$BSRC" TF_NOTE=""
+a="$(val tfolder)"; [[ -z "$a" ]] || pick TSRC "$a" "^${DEVHOME}(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+\$" "build folder for the Trezor library"
+[[ "$TSRC" == "$BSRC" ]] || TF_NOTE="The official Trezor library names another folder than the rest of the app, so it was built there: ${TSRC}."
+OUT="${BSRC}/build/app/outputs/bundle/mainnetRelease/app-mainnet-release.aab"
 [[ -z "$pip" ]] || ws_warn "The official app holds Google's PairIP code (${pip}). Google Play adds it after the upload: this result cannot be reproducible."
 
 ws_section "SOURCE (cloned in a container)"
@@ -427,6 +432,7 @@ py pins "${W}/pins.txt" "$FLUTTER_VERSION" "$GO_VERSION" || nov "Flutter ${FLUTT
 IFS='|' read -r FLUTTER_COMMIT DART_VERSION GO_SHA256 < "${W}/pins.txt"
 [[ "$odart" == "$DART_VERSION" ]] || note "The official libflutter.so names Dart ${odart:-(none)}; the tag's Flutter ${FLUTTER_VERSION} has ${DART_VERSION}."
 ws_info "Tools: Flutter ${FLUTTER_VERSION} (Dart ${DART_VERSION}), Go ${GO_VERSION}, Rust ${RUST_VERSION}, folder ${BSRC}. Commit time ${CUT} UTC."
+[[ -z "$TF_NOTE" ]] || ws_info "$TF_NOTE"
 
 a='{{.DockerRootDir}}'; [[ "$WS_ENGINE" != podman ]] || a='{{.Store.GraphRoot}}'
 a="$(ws_ctr info --format "$a" 2>/dev/null || true)"
@@ -489,9 +495,9 @@ logged "${W}/image.log" "${CTR[@]}" build "${bargs[@]}" -f "${W}/tools/Container
 NDK_VERSION="$(sed -n 's/^NDK: \([0-9.]*\).*/\1/p' "${W}/image.log" | head -n1)"
 
 cat > "${W}/tools/build.sh" <<'EOP'
-# build.sh FOLDER VERSION CODE COMMIT-TIME BUILDLOCK-ARGS: exit 71 = a step before the compile failed.
+# build.sh FOLDER VERSION CODE COMMIT-TIME TREZOR-FOLDER BUILDLOCK-ARGS: exit 71 = a step before the compile failed.
 set -uo pipefail
-s="$1" v="$2" b="$3" cut="$4"; shift 4; o=/tmp/ws-out; mkdir -p "$o/build-lock" "$o/locks"
+s="$1" v="$2" b="$3" cut="$4" ts="$5"; shift 5; o=/tmp/ws-out; mkdir -p "$o/build-lock" "$o/locks"
 die() { echo "Stopped: $*"; exit 71; }
 retry() { local i; for i in 1 2 3; do "$@" && return 0; sleep $((i * 10)); done; return 1; }
 mkdir -p "${s%/*}" && cp -r --no-preserve=ownership --preserve=mode,links,timestamps /src "$s" && cp /env/*.env "$s/" && cd "$s" || die "source copy"
@@ -514,7 +520,7 @@ rt() {
     < <(find "$@" -name rust-toolchain.toml -not -path '*/example/*' 2>/dev/null)
 }
 rt third_party
-python3 /t/deps.py "$cut" "$s" && [ -s "$o/versions.txt" ] && [ -f pubspec.lock ] || die "package versions"
+python3 /t/deps.py "$cut" "$s" "$ts" && [ -s "$o/versions.txt" ] && [ -f pubspec.lock ] || die "package versions"
 retry flutter pub get --enforce-lockfile || die "Dart packages"
 rt ~/.pub-cache/hosted
 rm -rf /tmp/ch /tmp/plan /tmp/pc
@@ -527,7 +533,8 @@ git diff --name-only > "$o/changed.txt"
 echo "== Go and Rust libraries"
 m="$(cd go && retry go mod download && go list -m -f '{{.Version}}' golang.org/x/mobile)" && retry go install "golang.org/x/mobile/cmd/gomobile@$m" "golang.org/x/mobile/cmd/gobind@$m" && gomobile init || die "gomobile"
 (cd go && go list -m -f '{{if .Replace}}{{.Path}} is replaced by {{.Replace}}{{end}}' all | grep . | sort -u) > "$o/go-replace.txt"
-make gomobile-android && make trezor-android || exit $?
+make gomobile-android && make -C "$ts" trezor-android || exit $?
+[ "$ts" = "$s" ] || cp -r "$ts"/android/app/src/main/{jniLibs,kotlin} android/app/src/main/ || die "Trezor library copy"
 echo "== App"
 keytool -genkeypair -keystore android/app/ws.jks -storetype PKCS12 -alias ws -storepass wsverify -keypass wsverify -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=WalletScrutiny" \
   && printf 'keyAlias=ws\nstoreFile=ws.jks\n' > android/key_mainnet.properties || die "throwaway key"
@@ -546,12 +553,12 @@ ws_section "BUILD (${RECIPE})"
 ws_track_container "$BUILD_CTR"
 rc=0
 logged "${W}/build.log" "${CTR[@]}" run --name "$BUILD_CTR" --platform "$PLATFORM" --ulimit nofile=65536:65536 -v "${W}/src:/src:ro" -v "${W}/env:/env:ro" -v "${W}/tools:/t:ro" "$APP_IMG" \
-  bash /t/build.sh "$BSRC" "$VNAME" "$VCODE" "$CUT" --app-id "$APP_ID" --version "$VNAME" --platform android --commit "$COMMIT" || rc=$?
+  bash /t/build.sh "$BSRC" "$VNAME" "$VCODE" "$CUT" "$TSRC" --app-id "$APP_ID" --version "$VNAME" --platform android --commit "$COMMIT" || rc=$?
 
 TOOLS_USED="Flutter ${FLUTTER_VERSION}, NDK ${NDK_VERSION}, Go ${GO_VERSION}, Rust ${RUST_VERSION} for the Trezor library"
 ws_ctr cp "${BUILD_CTR}:/tmp/ws-out/." "${W}/" || ws_warn "Could not copy the build record out of the build container."
 line() { paste -sd' ' "${W}/$1" 2>/dev/null || true; }
-VER_NOTE="Package versions are inferred where upstream publishes no lock file (locks/, dart-sets.txt). $(line versions.txt)"
+VER_NOTE="Package versions (locks/, dart-sets.txt): $(line versions.txt)"
 [[ ! -s "${W}/dart-git.txt" ]] || VER_NOTE+=" Dart packages from Git, branch and commit as of today: $(line dart-git.txt)."
 MK_NOTE="$(line makefile.txt)"
 GO_NOTE="$(line go-replace.txt)"; GO_NOTE="Go module ${GO_NOTE:-replacements: none}."
@@ -620,7 +627,6 @@ while IFS='|' read -r lab nc oh bh; do
   LABELS+=("$lab") NCOUNT+=("$nc") OFF_HASH+=("$oh") BUILT_HASH+=("$bh"); COUNTED=$((COUNTED + nc))
 done < "${W}/cmp/judge.log"
 [[ "${#LABELS[@]}" -eq "$n" ]] || nov "Comparison returned ${#LABELS[@]} result(s) for ${n} APKs."
-ws_diff_preview "${W}/cmp/counted.txt"
 ws_diff_preview "${W}/cmp/decoded-diff.txt"
 made="$(grep 'ready-made' "${W}/cmp/native.txt" | awk '{print $1 " " $2 " (" $NF ")"}' | paste -sd';' - || true)"
 other="$(grep -v 'ready-made' "${W}/cmp/native.txt" | sed -E 's/^([^ ]+) [0-9a-f]+ /\1: /' | paste -sd';' - || true)"
@@ -633,7 +639,7 @@ if [[ "$COUNTED" -eq 0 ]]; then verdict=reproducible; ws_ok "VERDICT: REPRODUCIB
 else verdict=not_reproducible; ws_warn "VERDICT: NOT REPRODUCIBLE (${COUNTED} differing entries)"; fi
 d=""
 for i in "${!LABELS[@]}"; do d+="${LABELS[$i]}: ${NCOUNT[$i]} differing entr(ies)"$'\n'; done
-[[ "$COUNTED" -eq 0 ]] || d+=$'\n'"First 5 of ${COUNTED} differing entries (all: ${W}/cmp/counted.txt):"$'\n'"$(head -n5 "${W}/cmp/counted.txt" | sed 's/^/  /')"$'\n'
+[[ "$COUNTED" -eq 0 ]] || d+=$'\n'"All ${COUNTED} differing entries (${W}/cmp/counted.txt):"$'\n'"$(sed 's/^/  /' "${W}/cmp/counted.txt")"$'\n'
 d+=$'\n'"Accepted differences, not in the verdict: $(grep -c . "${W}/cmp/accepted.txt" || true) (${W}/cmp/accepted.txt)"$'\n'
 d+=$'\n'"Tag and signatures:"$'\n'"$(cat "${W}/tag.txt")"$'\n\n'"${MK_NOTE:+${MK_NOTE} }${GO_NOTE}"$'\n\n'"${ENV_NOTE}"
 echo ""
@@ -644,11 +650,11 @@ for i in "${!LABELS[@]}"; do echo "  ${LABELS[$i]}: official ${OFF_HASH[$i]} (${
 [[ -z "$BUILD_LOCK_FILE" ]] || echo "build-lock.json (attach as output file): ${BUILD_LOCK_FILE}"
 echo "Workspace: ${W}"
 ws_write_yaml "$verdict" "${APP_NAME} ${VNAME} (${VCODE}), Google Play split set (${n} APKs, ${ABIS}), vs commit ${COMMIT} (${TAG}).${TAG_NOTE:+ ${TAG_NOTE}}
-Build: ${RECIPE}, after pre_deploy's generators. ${TOOLS_USED}; folder ${BSRC}; throwaway key.${MK_NOTE:+ ${MK_NOTE}}${MAC_NOTE}${TOOL_NOTE:+ ${TOOL_NOTE}}
+Build: ${RECIPE}, after pre_deploy's generators. ${TOOLS_USED}; folder ${BSRC}; throwaway key.${TF_NOTE:+ ${TF_NOTE}}${MK_NOTE:+ ${MK_NOTE}}${MAC_NOTE}${TOOL_NOTE:+ ${TOOL_NOTE}}
 ${VER_NOTE} ${GO_NOTE}
 ${ENV_NOTE} ${DATE_NOTE}
 Compared: splits rendered with bundletool ${BUNDLETOOL_VERSION} (${dens}, SDK ${TSDK}, languages ${langs:-\"en-US\"}), paired by split attribute. Every ZIP entry's content counts, not ZIP order, compression, times or the APK signing block. Set aside: root META-INF signing files, Play's 32-byte SourceStamp and three manifest labels, and resources.arsc when the decoded res/ trees are identical.
-Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -eq 0 ]] || echo ": $(head -n5 "${W}/cmp/counted.txt" | paste -sd';' -)"). Set aside: $(grep -c . "${W}/cmp/accepted.txt" || true).
+Differing entries: ${COUNTED} over ${n} APK(s)$([[ "$COUNTED" -eq 0 ]] || echo ": $(head -n40 "${W}/cmp/counted.txt" | paste -sd';' -)$([[ "$COUNTED" -le 40 ]] || echo "; the rest is in the log")"). Set aside: $(grep -c . "${W}/cmp/accepted.txt" || true).
 ${PIP_NOTE} Compilers that differ: $(head -n6 "${W}/cmp/tools.txt" | paste -sd'|' - | grep . || echo none). Rust packages that differ, among the $(val crates) the official libraries name readably (others can differ unseen): $(head -n6 "${W}/cmp/crates.txt" | cut -c1-300 | paste -sd'|' - | grep . || echo none).
 Dependencies: ${LOCK_NOTE}
 Ready-made libraries, not rebuilt (official sha256, our copy): ${made:-none}.

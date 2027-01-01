@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-# coconut-deps-v0.2.4.py - package versions for the Coconut Wallet build, WalletScrutiny.com
-# Last modified by: Claude Opus 5.6 for Danny Garcia, 2026-12-30
-# Used by coconut-v0.2.4_build.sh, which fetches this file by commit and sha256 and runs it in the build container.
+# coconut-deps-v0.2.5.py - package versions for the Coconut Wallet build, WalletScrutiny.com
+# Last modified by: Claude Opus 5.6 for Danny Garcia, 2026-12-31
+# Used by coconut-v0.2.5_build.sh, which fetches this file by commit and sha256 and runs it in the build container.
 # Disclaimer: provided as-is, without warranty. Review before running. This is not a security audit.
 #
-# Upstream commits no lock files, so the package versions of the official build have to be inferred.
-# deps.py CUT FOLDER, in the source folder: CUT is the commit time (UTC), FOLDER the official build folder.
+# Up to 1.3.1 upstream's tags hold no lock files, so the package versions of the official build have to be inferred.
+# deps.py CUT FOLDER TREZOR-FOLDER, in the source folder: CUT is the commit time (UTC), FOLDER the official build
+#   folder, TREZOR-FOLDER the one the official Trezor library names. If it is another one, the source is copied there,
+#   and the Cargo.lock used there is also put into the source folder, for the build record.
 #   Reads /t/ev.json: {"abi": ..., "libs": {library: [[crate-version, ...], [name-hash, ...]]}}, what the official
 #   libraries name, and /t/NOTICES.Z, the official app's licence file. Writes the missing Cargo.lock files and
 #   pubspec.lock, /tmp/ws-out/versions.txt (one line for the result) and /tmp/ws-out/dart-sets.txt (both Dart sets).
+# A lock file that is already there is used. Exception: a Cargo.lock without all crate versions readable in the official
+#   library, if a time (see below) gives them all. pubspec.lock is only compared with the official licence file.
+# LATER: a tag without lock files, and the later upstream commit that holds the ones of that release.
+#   1.3.1: upstream names the commit in its issue 761.
 # How: it serves the package lists without versions published after a time, and lets cargo choose. The time starts at
 #   the commit and is moved back until cargo gives every crate version readable in the official library, and the same
 #   build folder names (target/<...>/build/<name-hash>). Such a hash covers the versions of a crate and its
@@ -24,7 +30,8 @@
 import gzip, http.server, json, os, re, shutil, subprocess, sys, threading, time, tomllib, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta
 from glob import glob
-cut0, home = sys.argv[1:3]; O, C, ev = '/tmp/ws-out/', {}, json.load(open('/t/ev.json'))
+cut0, home, tsrc = sys.argv[1:4]; O, C, ev = '/tmp/ws-out/', {}, json.load(open('/t/ev.json'))
+LATER = {'579bd58b05ee55bd6d5850ded332dba41c8fefae': '4ffb749042c4cdf570ad29e304dcd17fd23266e0'}
 allow, dart, keep, fits, notes = set(), [cut0], {}, [], []
 HOSTS = ['aarch64-apple-darwin', 'x86_64-apple-darwin'] if home.startswith('/Users') else ['x86_64-unknown-linux-gnu']
 TARGET = {'arm64-v8a': 'aarch64-linux-android', 'armeabi-v7a': 'armv7-linux-androideabi', 'x86_64': 'x86_64-linux-android'}[ev['abi']]
@@ -118,11 +125,37 @@ s = http.server.ThreadingHTTPServer(('127.0.0.1', 8099), H)
 s.handle_error = lambda *a: None  # a client that hangs up
 threading.Thread(target=s.serve_forever, daemon=True).start()
 top = os.getcwd()
+def git(*a):
+    for i in range(3):
+        r = subprocess.run(['git', *a], capture_output=True, text=True)
+        if not r.returncode: return r.stdout
+        time.sleep(9 * i + 1)
+    sys.exit(r.stderr[-900:])
+rev = LATER.get(git('rev-parse', 'HEAD').strip()); later = []
+for f in git('ls-tree', '-r', '--name-only', rev).split('\n') if rev else []:
+    if re.search(r'(^|/)(pubspec|Cargo)\.lock$', f) and not os.path.exists(f):
+        d = git('show', f'{rev}:{f}'); open(f, 'w').write(d); later.append(f)
+def name(f): return f"upstream's {os.path.basename(f)} of commit {rev[:9]}" if f in later else f"upstream's own {os.path.basename(f)}"
+if tsrc != top: shutil.copytree(top, tsrc, symlinks=True)
 for d in ['rust/trezor-bridge', *sorted(glob('third_party/*/rust'))]:
-    if not os.path.isfile(f'{top}/{d}/Cargo.toml') or os.path.isfile(f'{top}/{d}/Cargo.lock'): continue
-    os.chdir(f'{top}/{d}'); print(f'== Rust package versions for {d}', flush=True)
-    t = tomllib.load(open('Cargo.toml', 'rb')); n = t.get('lib', {}).get('name') or t['package']['name'].replace('-', '_')
-    notes.append(f'{d} {fit(f"lib{n}.so")}')
+    src = tsrc if d == 'rust/trezor-bridge' else top
+    if not os.path.isfile(f'{src}/{d}/Cargo.toml'): continue
+    os.chdir(f'{src}/{d}'); print(f'== Rust package versions for {d}', flush=True)
+    t = tomllib.load(open('Cargo.toml', 'rb')); lib = f"lib{t.get('lib', {}).get('name') or t['package']['name'].replace('-', '_')}.so"
+    own, seen = open('Cargo.lock').read() if os.path.isfile('Cargo.lock') else '', ev['libs'].get(lib, [[]])[0]
+    have = {f"{p['name']}-{p['version']}" for p in tomllib.loads(own).get('package', [])}
+    miss, k, up = [x for x in seen if x not in have], len(fits), name(f'{d}/Cargo.lock')
+    if own: print(f"  {up}: {len(seen) - len(miss)} of {len(seen)} crate versions fit" + (f'; not in it: {", ".join(miss)}' if miss else ''), flush=True)
+    if own and not miss:
+        notes.append(f"{d} from {up} ({f'all {len(seen)} crate versions readable in the official library are in it' if seen else 'the official library names no crate versions'})")
+    else:
+        n = f'{d} as of {fit(lib)}'
+        if own and len(fits) == k:
+            open('Cargo.lock', 'w').write(own); n = f"{d} from {up}, although it lacks {len(miss)} of the {len(seen)} crate versions readable in the official library: no time fits them all either"
+        elif own: n += f", not from {up}, which lacks {len(miss)} of these {len(seen)}"
+        notes.append(n)
+    if src != top: shutil.copy('Cargo.lock', f'{top}/{d}/Cargo.lock')
+os.chdir(top)
 # A Rust time close to the commit is the better guess for Dart too; an old one only says that lock file is old.
 week = (datetime.fromisoformat(cut0) - timedelta(days=7)).isoformat()
 dart[0] = max([x for x in fits if x >= week], default=cut0)
@@ -133,6 +166,13 @@ def entries(name, text):  # {(package, licence text)}, cut up as Flutter's licen
         head, gap, body = p.partition(b'\n\n')
         out |= {(n, body) for n in head.decode().split('\n')} if gap and (len(parts) > 1 or not name) else {(name, p)}
     return out
+def licences():  # {package: licence entries} of the installed set
+    lic = {}
+    for p in json.load(open('.dart_tool/package_config.json'))['packages']:
+        d = urllib.request.url2pathname(urllib.parse.urlparse(urllib.parse.urljoin(f'file://{top}/.dart_tool/x', p['rootUri'])).path)
+        f = next((x for x in (f'{d}/NOTICES', f'{d}/LICENSE') if os.path.isfile(x)), None)
+        lic[p['name']] = entries(p['name'], open(f, 'rb').read().removeprefix(b'\xef\xbb\xbf')) if f else set()
+    return lic
 def pub(want):  # installs a set: (pubspec.lock, {package: version}, {package: licence entries}), or None: pub finds no versions
     keep.clear(); keep.update(want)
     if os.path.exists(LOCK): os.remove(LOCK)
@@ -144,18 +184,21 @@ def pub(want):  # installs a set: (pubspec.lock, {package: version}, {package: l
         if 'version solving failed' in r.stdout + r.stderr: return None
         time.sleep(9 * i + 1)
     else: sys.exit(r.stderr[-900:])
-    text, lic = open(LOCK).read(), {}
-    for p in json.load(open('.dart_tool/package_config.json'))['packages']:
-        d = urllib.request.url2pathname(urllib.parse.urlparse(urllib.parse.urljoin(f'file://{top}/.dart_tool/x', p['rootUri'])).path)
-        f = next((x for x in (f'{d}/NOTICES', f'{d}/LICENSE') if os.path.isfile(x)), None)
-        lic[p['name']] = entries(p['name'], open(f, 'rb').read().removeprefix(b'\xef\xbb\xbf')) if f else set()
+    text, lic = open(LOCK).read(), licences()
     ver = {m[1]: m[3] + (f' {m[2][:12]}' if m[2] else '') for m in re.finditer(r'^  (\w+):\n(?:    .*\n)*?(?:      resolved-ref: "?(\w+)"?\n(?:    .*\n)*?)?    version: "([^"]+)"', text, re.M)}
     return text.replace('http://127.0.0.1:8099', 'https://pub.dev'), ver, lic
+def official(): return entries('', gzip.decompress(open('/t/NOTICES.Z', 'rb').read())) if os.path.getsize('/t/NOTICES.Z') else set()
+def own_lock():
+    for i in range(3):
+        r = subprocess.run(['flutter', 'pub', 'get', '--enforce-lockfile'], capture_output=True, text=True, env={**os.environ, 'PUB_CACHE': '/tmp/pc'})
+        if not r.returncode: return f'from {name(LOCK)}. ' + check(licences(), official())
+        time.sleep(9 * i + 1)
+    sys.exit((r.stdout + r.stderr)[-900:])
 def choose():
     names = dict(re.findall(r"^ +name: '(\w+)',$.*?^ +version: '([^']+)',$", open(LIST).read(), re.M | re.S)) if os.path.isfile(LIST) else {}
     a, b = pub(names) if names else None, pub({})
     if not a and not b: sys.exit('pub finds no Dart package versions')
-    off = entries('', gzip.decompress(open('/t/NOTICES.Z', 'rb').read())) if os.path.getsize('/t/NOTICES.Z') else set()
+    off = official()
     new = f'the newest versions as of {dart[0]}'
     if a and b:
         known = {k for k, _ in off}
@@ -182,11 +225,13 @@ def choose():
     else:
         use = a or b
         t = f"{new}, the only set: {'pub cannot install the list in ' + LIST if names else 'upstream has no readable list in ' + LIST}. " if b else f"upstream's own list ({LIST}), the only set: pub finds no versions as of {dart[0]}. "
-    open(LOCK, 'w').write(use[0]); shutil.rmtree('.dart_tool', True)
-    if not off: return t + 'The official app has no licence file to compare with.'
-    mine = set().union(*use[2].values()); bad = sorted({n for n, _ in mine ^ off})
-    return t + (f'This set does not fit fully: other licence entries for {", ".join(bad[:15])}{f" and {len(bad) - 15} more" if len(bad) > 15 else ""}.' if bad else f'All {len(mine)} licence entries of this set and of the official app are the same.')
-os.chdir(top)
-line = 'own pubspec.lock.' if os.path.isfile(LOCK) else choose()
-with open(O + 'versions.txt', 'w') as f: f.write(f'Rust packages as of (UTC): {"; ".join(notes) or "own lock files"}.{" Withdrawn (yanked) since then, still allowed: " + ", ".join(sorted(allow)) + "." if allow else ""} Dart packages: {line}\n')
+    open(LOCK, 'w').write(use[0])
+    return t + check(use[2], off)
+def check(lic, off):  # the last sentence: does the set fit the official licence file?
+    shutil.rmtree('.dart_tool', True)
+    if not off: return 'The official app has no licence file to compare with.'
+    mine = set().union(*lic.values()); bad = sorted({n for n, _ in mine ^ off})
+    return (f'This set does not fit fully: other licence entries for {", ".join(bad[:15])}{f" and {len(bad) - 15} more" if len(bad) > 15 else ""}.' if bad else f'All {len(mine)} licence entries of this set and of the official app are the same.')
+line = own_lock() if os.path.isfile(LOCK) else choose()
+with open(O + 'versions.txt', 'w') as f: f.write(f'Rust packages (times in UTC): {"; ".join(notes) or "none"}.{" Withdrawn (yanked) since then, still allowed: " + ", ".join(sorted(allow)) + "." if allow else ""} Dart packages: {line}{f' This tag has no lock files; upstream committed those of this release later, in {rev}, and names that commit in its issue 761.' if later else ''}\n')
 print(open(O + 'versions.txt').read(), flush=True)
