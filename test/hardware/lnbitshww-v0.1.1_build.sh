@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# lnbitshww-v0.1.0_build.sh - LNbits hardware wallet (Bowser Wallet, arcbtc.lnbits.hww) reproducible build verification
-# Version:          v0.1.0
+# lnbitshww-v0.1.1_build.sh - LNbits hardware wallet (Bowser Wallet, arcbtc.lnbits.hww) reproducible build verification
+# Version:          v0.1.1
 # Last modified by: Claude Opus 5.6 for Danny Garcia
-# Last modified on: 2026-12-29
+# Last modified on: 2027-01-01
 # Organization:     WalletScrutiny.com
 # App ID:           arcbtc.lnbits.hww
 # Project:          https://github.com/lnbits/hardware-wallet
 # Disclaimer: provided as-is, without warranty, for reproducible-build verification only. Review before
 #   running. This is not a security audit. It never touches a device.
-# Usage: lnbitshww-v0.1.0_build.sh --version VERSION --arch BOARD [--binary PATH] [--type bin]
+# Usage: lnbitshww-v0.1.1_build.sh --version VERSION --arch BOARD [--binary PATH] [--type bin]
 # Steps:
 #   1. Resolve tag vVERSION and fetch it. The version in wallet/wallet.ino must be VERSION, as upstream's CI checks.
 #   2. Official Bowser-Wallet-vVERSION-BOARD.bin (--binary, or downloaded from the release). The SHA-256 at its
@@ -21,7 +21,7 @@
 #   5. The .zip of the release holds what the web installer flashes: the same .bin, bootloader, partition table and
 #      boot_app0. Each is compared with ours. If the .bin matches but one of them differs: no verdict.
 #   6. Closed code: Espressif publishes some libraries only ready-made, with no source. The link map of our build
-#      shows which of them are in the firmware. What a match is worth then is set by one switch, CLOSED_LIB_RULE.
+#      shows which of them are in the firmware. They are named in the notes; a match is reproducible (CLOSED_LIB_RULE).
 # Not rebuilt here, as upstream: Espressif's ready-made libraries, those with public source included, and the
 #   bootloader. arduino-cli checks the sha256 of every package against Espressif's index.
 # No build-lock.json: ws-buildlock (#1000) reads no Arduino packages. esp-packages.txt in the workspace lists
@@ -32,8 +32,8 @@
 #   size error (#1036).
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 invalid input, root or no library; 130 stopped.
 
-SCRIPT_NAME="lnbitshww-v0.1.0_build.sh"
-SCRIPT_VERSION="v0.1.0"
+SCRIPT_NAME="lnbitshww-v0.1.1_build.sh"
+SCRIPT_VERSION="v0.1.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -92,10 +92,11 @@ ws_lib_load
 
 # ---- The switch -----------------------------------------------------------------
 # The verdict when the .bin matches byte for byte and closed Espressif code (libcoexist) is inside:
-#   ""  not decided yet: everything is reported, no verdict, no YAML
-#   A   reproducible, with the closed libraries named: our build links the same public file (compliance table C11)
-#   B   not_reproducible, with the closed libraries named: nobody outside Espressif can rebuild them (C13)
-CLOSED_LIB_RULE=""
+#   ""  not decided: everything is reported, no verdict, no YAML
+#   A   reproducible, with the closed libraries named: our build links the same public file (compliance table C13)
+#   B   not_reproducible, with the closed libraries named: nobody outside Espressif can rebuild them
+# A since 2027-01-01 (Luis Miguel): closed libraries of the chip maker are listed and don't change the verdict.
+CLOSED_LIB_RULE="A"
 
 APP_ID="arcbtc.lnbits.hww"
 REPO="https://github.com/lnbits/hardware-wallet.git"
@@ -115,7 +116,7 @@ PYSERIAL="pyserial==3.5 --hash=sha256:c4451db6ba391ca6ca299fb3ec7bae67a5c55dde17
 
 usage() {
   cat <<'USAGE'
-lnbitshww-v0.1.0_build.sh - verify the LNbits hardware wallet (Bowser Wallet) firmware of one board
+lnbitshww-v0.1.1_build.sh - verify the LNbits hardware wallet (Bowser Wallet) firmware of one board
 
   --version   Required. Release, e.g. 0.8.3 (tag v0.8.3)
   --arch      Required. The board, as in the name of the release file:
@@ -127,7 +128,7 @@ lnbitshww-v0.1.0_build.sh - verify the LNbits hardware wallet (Bowser Wallet) fi
               Without it the file is downloaded from the GitHub release
   --type      Accepted for ABS compatibility; the only type is bin
 
-Example: lnbitshww-v0.1.0_build.sh --version 0.8.3 --arch lilygo_tdisplay
+Example: lnbitshww-v0.1.1_build.sh --version 0.8.3 --arch lilygo_tdisplay
 USAGE
 }
 
@@ -499,7 +500,7 @@ if [[ -z "$VERDICT" ]]; then
       [[ "$s" == identical || "$f" == wallet.ino.bin ]] || PARTS_BAD+="${PARTS_BAD:+, }${f} (${s})"
     done < <({ ls "${W}/official/zip"; ls "${H}/${PKG}"; } | sort -u)
     cmp -s "${W}/official/zip/wallet.ino.bin" "$OFF" || { PARTS_BAD+="${PARTS_BAD:+, }wallet.ino.bin (not the released .bin)"; ws_warn "the wallet.ino.bin in the .zip is not the released .bin"; }
-    [[ -z "$PARTS_BAD" ]] || ws_warn "the web installer flashes files that are not ours: ${PARTS_BAD}"
+    [[ -z "$PARTS_BAD" ]] || ws_warn "files in the .zip for the web installer are not ours: ${PARTS_BAD}"
   fi
 
   # ---- Ready-made parts ----
