@@ -289,7 +289,6 @@ if [[ -n "$N" && "$N" != "$pin" ]]; then
   git -C "$S" cat-file -e "$N^{commit}" 2>/dev/null || git -C "$S" fetch -q origin "$N" || die 4 "commit $N is not in the submodule's repository"
   git -C "$S" checkout -q "$N" && git -C "$S" diff --quiet "$pin" "$N" || die 5 "submodule commit $N does not hold the files the app records"
 fi
-# Signatures are reported, not checked: no key is pinned here.
 tags="$(git for-each-ref --points-at HEAD --format='%(refname:short) (%(objecttype))' refs/tags | paste -sd' ')"
 sig="not signed"; ! git cat-file commit HEAD | grep -q '^gpgsig' || sig="signed, not checked"
 printf '%s\n' "COMMIT=$(git rev-parse HEAD)" "NETWORKS=$(git -C "$S" rev-parse HEAD)" "PIN=$pin" "TAGS=$tags" "SIG=$sig" >> /out/src.env
@@ -447,7 +446,7 @@ rc=0; bg "${META}/values.log" crun values --network none -v "${DL}:/official:ro"
 
 cat > "${CTX}/libs.py" <<'LIBS_END'
 # Where each native library of our bundle comes from: abi/name|ready-made or built here|source|sha256 of that file
-import hashlib, os, re, sys, zipfile
+import glob, hashlib, os, re, sys, zipfile
 aab, src, gradle = sys.argv[1:4]; g = gradle + "/caches/modules-2/files-2.1"
 SO = re.compile(r"(?:^|[/.])((?:arm64-v8a|armeabi-v7a|x86_64|x86)/[^/]+\.so)$")
 sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
@@ -471,11 +470,13 @@ for e in sorted(z.namelist()):
     if k in origin: n[0] += 1; print(f"{k}|ready-made|{origin[k][0]}|{sha(origin[k][1])}")
     elif k.endswith("/libc++_shared.so"): n[0] += 1; print(f"{k}|ready-made|Android NDK|-")
     else: n[1] += 1; print(f"{k}|built here|-|-")
-# Google's libraries leave NAME.properties in the app's root folder. The open source ones are left out.
+# Google's closed libraries: NAME.properties in the app's root folder, or the install referrer's classes.
 with open("/out/closed-libs.txt", "w") as f:
     for e in sorted(z.namelist()):
         p = dict(re.findall(r"(?m)^(version|client)=(\S+)", z.read(e).decode("utf-8", "replace"))) if re.fullmatch(r"base/root/[^/]+\.properties", e) else {}
         if len(p) == 2 and not re.match("firebase-(annotations|components|encoders)|transport-", p["client"]): f.write(f"{p['client']} {p['version']}\n")
+    v = os.path.basename((glob.glob(g + "/com.android.installreferrer/*/*") + ["?"])[0])
+    if any(b"Lcom/android/installreferrer/" in z.read(e) for e in z.namelist() if "/dex/" in e): f.write(f"installreferrer {v}\n")
 for label, path in sorted(static): print(f"linked in|ready-made|{label}|{sha(path)}")
 print(f"  native libraries in our bundle: {n[0]} ready-made, {n[1]} built here", file=sys.stderr)
 sys.exit(0 if sum(n) else 1)
@@ -562,14 +563,12 @@ done < "${BLD}/pairs.txt"
 [[ ${#PAIRS[@]} -eq ${#OFFICIAL[@]} && ${#PAIRS[@]} -gt 0 ]] || nov "Only ${#PAIRS[@]} of ${#OFFICIAL[@]} official APKs paired."
 
 ws_section "Comparison"
-# Accepted only with printed evidence; the header names the reasons. All else is material.
 cat > "${CTX}/compare.sh" <<'CMP_END'
 #!/bin/bash
 set -uo pipefail
 o=/official.apk; b=/built.apk; tag="$1"; preview="$2"; out=/out
 BT="$ANDROID_HOME/build-tools/36.0.0"; AAPT2="$BT/aapt2"; APKTOOL="java -jar /opt/apktool.jar"
 rm -rf /tmp/o /tmp/b; mkdir -p /tmp/o /tmp/b
-# A failed unzip must never read as "no differences": without a summary there is no verdict.
 unzip -q -o "$o" -d /tmp/o; r1=$?; unzip -q -o "$b" -d /tmp/b; r2=$?
 (( r1 < 2 && r2 < 2 )) && [[ -n $(find /tmp/o -type f -print -quit) && -n $(find /tmp/b -type f -print -quit) ]] || { echo "FATAL: unzip failed ($tag: $r1/$r2)"; exit 3; }
 [[ -z $(find /tmp/o /tmp/b ! -type f ! -type d -print -quit) ]] || { echo "FATAL: odd entry ($tag)"; exit 3; }
