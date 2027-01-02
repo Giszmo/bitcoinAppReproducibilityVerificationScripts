@@ -1,13 +1,17 @@
 #!/bin/bash
 # trezort_build.sh - Trezor Model T (T2T1) firmware reproducible build verification
-# Version: v0.2.0 · Organization: WalletScrutiny.com · License: MIT
+# Version: v0.2.1 · Organization: WalletScrutiny.com · License: MIT
 # Last modified by: Claude Code for Danny
-# Last modified on: 2026-10-23
+# Last modified on: 2027-01-02
 # Disclaimer: for reproducible-build verification only; no warranty; runs containers and
 #   downloads source; you are responsible for lawful use. Read the script before running it.
 # Steps: build the firmware from core/v<version> (build-docker.sh) and compare it with the official
 #   file, its 65-byte signature field zeroed (4608-byte vendor header + 959); rebuild the signed
 #   bootloader it embeds from its own release tag and compare outside the signature and code hash.
+# Trezor's signatures on the official file and on that bootloader are checked with the production keys
+#   in the tagged source (offline, trezorlib of the same tag). A failed check gives no verdict.
+# ftbfs only for a compiler or linker error in the source. A network, disk, memory, permission or
+#   container failure gives no verdict. The official file's SHA-256 goes into the YAML (hashes).
 # Reproducible only if both match. Exit 0 reproducible, 1 not/ftbfs/failure, 2 invalid, 130 stop.
 # Host needs only docker or podman: the work runs in a pinned Alpine tools container that drives the
 #   same engine through its socket, so Trezor's build-docker.sh runs unchanged. History: changelog.
@@ -15,7 +19,7 @@
 set -eE
 
 # ---- Globals (bash parameter expansion only; no host dirname/readlink) -------
-SCRIPT_VERSION="v0.2.0"
+SCRIPT_VERSION="v0.2.1"
 _src="${BASH_SOURCE[0]}"
 if [[ "$_src" == */* ]]; then _srcDir="${_src%/*}"; else _srcDir="."; fi
 SCRIPT_DIR="$(cd "$_srcDir" && pwd -P)"
@@ -67,9 +71,10 @@ sha256_of() {
   sha256sum "$1" | awk '{print $1}'
 }
 
-# The verdict goes to the host as two lines (verdict, notes); the host writes the YAML.
+# The verdict goes to the host as three lines (verdict, notes, SHA-256 of the official file); the
+# host writes the YAML.
 write_verdict() {
-  printf '%s\n%s\n' "$1" "$2" > "$workDir/.verdict"
+  printf '%s\n%s\n%s\n' "$1" "$2" "$officialHash" > "$workDir/.verdict"
 }
 
 # Read a firmware file's header: prints "<magicHex> <vhLen> <fwMagicHex> <hwModel>".
@@ -138,6 +143,45 @@ download_official() {
   echo -e "${GREEN}Official firmware hash: ${officialHash}${NC}"
 }
 
+# A failed step 2 is ftbfs only when the output after the last ">>> DOCKER RUN core" line names a
+# compiler or linker error in the source. Everything else is no verdict. Same rules as Safe 5 v0.2.5.
+classify_build_failure() {
+  local rc="$1" built="$2" log="$3" buildOut srcErr
+  echo -e "${RED}Build failed (exit ${rc}, firmware.bin written: ${built})!${NC}"
+  grep -q '^>>> DOCKER RUN core' "$log" \
+    || no_verdict "build-docker.sh --no-init failed while refreshing the environment, before the build started"
+  # The container runtime's and shell's own exit codes: none says anything about the source.
+  case "$rc" in
+    125) no_verdict "the build container did not start (exit 125 from the container runtime)" ;;
+    126) no_verdict "a build command could not be executed (exit 126)" ;;
+    127) no_verdict "a build command was not found (exit 127)" ;;
+  esac
+  if (( rc > 128 )); then no_verdict "the build was killed (exit ${rc}: signal $(( rc - 128 )))"; fi
+  buildOut=$(awk '/^>>> DOCKER RUN core/ { out = ""; started = 1 } started { out = out $0 "\n" } END { printf "%s", out }' "$log")
+  # Network, disk, memory and permission failures, even when cargo then says "could not compile".
+  local infraRe='Could not resolve|Temporary failure in name resolution|Name or service not known|failed to lookup address|dns error|Network is unreachable|Connection (refused|reset|timed out)|Operation timed out|failed to (download|get|fetch|update)|spurious network error|error sending request|unable to access|SSL connect error|No space left on device|Disk quota exceeded|Cannot allocate memory|signal: 9, SIGKILL|(^|[[:space:]])Killed([[:space:]]|$)|command not found|Permission denied|could not execute process|\(os error [0-9]+\)'
+  if grep -qE "$infraRe" <<< "$buildOut"; then
+    no_verdict "the build failed on the network, disk, memory or environment, not on the source: $(grep -m1 -E "$infraRe" <<< "$buildOut" | cut -c1-160)"
+  fi
+  if [[ "$built" == 1 ]]; then
+    no_verdict "build-docker.sh failed after it had written firmware.bin (a post-build step such as its chown), so this is no build failure"
+  fi
+  # Concrete diagnostics only: rustc with an error code, or "error:" followed by its
+  # " --> file.rs:L:C"; a C or assembler error with its line; the linker's own findings. Summaries
+  # such as cargo's "could not compile" name no cause.
+  local srcRe='error\[E[0-9]{4}\]|\.(c|h|cc|cpp|s|S):[0-9]+(:[0-9]+)?: (fatal )?error:|undefined reference to|multiple definition of|region `?[A-Za-z0-9_]+'"'"'? overflowed by'
+  srcErr=$(awk '/^error: / && !/^error: could not compile/ { e = $0; next }
+                e != "" && /^[[:space:]]*--> [^[:space:]]+\.rs:[0-9]+:[0-9]+/ { print e; exit }
+                { e = "" }' <<< "$buildOut")
+  [[ -n "$srcErr" ]] || srcErr=$(grep -m1 -E "$srcRe" <<< "$buildOut" || true)
+  srcErr=$(cut -c1-160 <<< "$srcErr")
+  [[ -n "$srcErr" ]] \
+    || no_verdict "the build ended (exit ${rc}, firmware.bin written: ${built}) without a clear source build error"
+  echo -e "${RED}Source build error: ${srcErr}${NC}"
+  write_verdict "ftbfs" "${PRODUCT} v${version} (${firmwareType}): the firmware source failed to build: ${srcErr}"
+  exit "$EXIT_FAIL"
+}
+
 build_firmware() {
   cd "$workDir/trezor-firmware"
   # Builds the default board pinned in this tag's model.toml; no HW_REVISION override, matching
@@ -152,23 +196,23 @@ build_firmware() {
   mkdir -p "build/core-${MODEL}" "build/core-${MODEL}-bitcoinonly"
   buildArgs=(--models "$MODEL" --targets firmware "$skipFlag")
 
+  fwSnapshot="${CONTAINER_NAME}-${tagRef//[^a-zA-Z0-9.]/_}-x86_64"   # SNAPSHOT_NAME in build-docker.sh
+
   # Step 1, environment only (upstream --init-only): downloads only, so a failure is not a verdict.
   echo "Preparing the build environment (downloads only)..."
   if ! logged ./build-docker.sh "${buildArgs[@]}" --init-only "$tagRef"; then
     no_verdict "build-docker.sh --init-only failed (environment or dependency download)"
   fi
-  # Step 2, the build itself (upstream --no-init) in the snapshot from step 1.
+  # Step 2, the build itself (upstream --no-init) in the snapshot from step 1. build-docker.sh first
+  # refreshes the snapshot (network); the build starts at its ">>> DOCKER RUN core" line.
   echo "Building ${firmwareType} firmware for ${MODEL}..."
-  if ! logged ./build-docker.sh "${buildArgs[@]}" --no-init "$tagRef"; then
-    echo -e "${RED}Build failed!${NC}"
-    write_verdict "ftbfs" "${PRODUCT} v${version} (${firmwareType}): build-docker.sh build failed after the environment and sources were prepared."
-    exit "$EXIT_FAIL"
-  fi
+  local step2Log="$workDir/build-step2.log" st rc built=1
   builtFirmware="build/core-${MODEL}${editionSuffix}/firmware/firmware.bin"
-  if [[ ! -f "$builtFirmware" ]]; then
-    write_verdict "ftbfs" "${PRODUCT} v${version} (${firmwareType}): build completed but firmware.bin not found."
-    exit "$EXIT_FAIL"
-  fi
+  ./build-docker.sh "${buildArgs[@]}" --no-init "$tagRef" 2>&1 | tee -a "$workDir/build.log" "$step2Log"
+  st=("${PIPESTATUS[@]}"); rc="${st[0]}"
+  [[ "${st[1]}" == 0 ]] || no_verdict "could not write the build log ${step2Log} (tee exit ${st[1]})"
+  [[ -s "$builtFirmware" ]] || built=0
+  if [[ "$rc" != 0 || "$built" != 1 ]]; then classify_build_failure "$rc" "$built" "$step2Log"; fi
   echo -e "${GREEN}Firmware built successfully${NC}"
 
   # Fingerprint from build/<commit>.fingerprints: the line after this edition's artifact header
@@ -177,6 +221,37 @@ build_firmware() {
   builtFingerprint=$(awk -v h="$fpHeader" 'found { sub(/^[^:]*:/, ""); gsub(/[[:space:]]/, ""); print; exit }
                                            index($0, h) == 1 { found = 1 }' "$fpFile" 2>/dev/null || true)
   [[ "$builtFingerprint" =~ ^[0-9a-f]{64}$ ]] || builtFingerprint="N/A"
+}
+
+# ---- Signatures (C13) -------------------------------------------------------
+# The comparison sets aside only signature bytes, so those are checked here with trezorlib from the
+# same tag and its production keys (python/src/trezorlib/firmware/models.py), in this run's build
+# environment without network: the official file (vendor header signed by the bootloader keys, firmware
+# header by the vendor header's keys, code hashes) and the signed bootloader it embeds (boardloader keys).
+verify_signatures() {
+  cd "$workDir"
+  local bl="trezor-firmware/core/embed/models/${MODEL}/bootloaders/bootloader_${MODEL}.bin" files=(official.bin) out rc=0
+  [[ ! -f "$bl" ]] || files+=("$bl")
+  cat > ws-verify-signatures.py <<'PY'
+import sys
+from trezorlib._internal import firmware_headers as fh
+for p in sys.argv[1:]:
+    img = fh.parse_image(open("/w/" + p, "rb").read(), strict=True)
+    if not img.signature_present():
+        sys.exit(f"{p}: no signature present")
+    img.verify()  # production keys; raises on a bad signature or bad code hashes
+    print(f"{p}: {type(img).__name__} signature GENUINE (production keys)")
+PY
+  echo "Checking Trezor's signatures with the production keys in core/v${normalizedVersion}..."
+  out=$(docker run --rm --network=none --name "ws-trezort-sig-${RUN_ID}" -v "$workDir:/w:ro" "$fwSnapshot" \
+    /nix/var/nix/profiles/default/bin/nix-shell --run \
+    "cd /reproducible-build/trezor-firmware && uv run --offline python /w/ws-verify-signatures.py ${files[*]}" 2>&1) || rc=$?
+  printf '%s\n' "$out" | tee -a "$workDir/build.log" | tail -n 20
+  if [[ "$rc" != 0 || "$(grep -c 'signature GENUINE' <<< "$out")" != "${#files[@]}" ]]; then
+    no_verdict "Trezor signature check failed (exit ${rc}): $(tail -n 1 <<< "$out" | cut -c1-200)"
+  fi
+  sigNote="Trezor's signatures on the official file and the embedded bootloader are genuine (production keys in core/v${normalizedVersion})"
+  echo -e "${GREEN}${sigNote}${NC}"
 }
 
 compare_firmware() {
@@ -280,7 +355,8 @@ print_hash_legend() {
   echo "bootloader    (in Diff) SHA-256 of the bootloader built from its own release tag, unsigned."
   echo "              The signed committed hash is after End; never publish."
   echo
-  echo "MATCH means builtHash == zeroedHash. It does NOT verify Trezor's signature."
+  echo "MATCH means builtHash == zeroedHash. The 65 signature bytes set aside were checked with"
+  echo "Trezor's production keys from the same source before the comparison."
   echo "----------------------------------"
 }
 
@@ -323,6 +399,10 @@ inner_main() {
   trap handle_err ERR
   trap 'exit 130' INT TERM
   unset CI GITHUB_ACTIONS
+  # A setgid caller folder (ABS: a shared group) passes its group down, and rootless podman cannot
+  # map it: build-docker.sh's last chown would then fail after a good build. Use our own group.
+  chgrp "$(id -g)" "$workDir" && chmod g-s "$workDir" \
+    || no_verdict "could not give the workspace this user's own group (setgid caller folder)"
   if [[ "$firmwareType" == "bitcoin-only" ]]; then editionSuffix="-bitcoinonly"; else editionSuffix=""; fi
   cd "$workDir"
   # A provided file says which model it is: hw_model sits 24 bytes into the firmware header.
@@ -340,6 +420,7 @@ inner_main() {
   prepare
   download_official
   build_firmware
+  verify_signatures
   compare_firmware
   build_bootloader
 
@@ -353,6 +434,7 @@ inner_main() {
   echo "fingerprint:    ${builtFingerprint}  (Trezor firmware fingerprint of the build)"
   echo "bootloader:     ${BL_VER} from ${BL_TAG} (commit ${BL_COMMIT}): ${BL_NOTE}"
   echo "  signed committed bootloader_T2T1.bin: ${BL_SIGNED:-N/A}  (never publish)"
+  echo "signatures:     ${sigNote}"
   echo "upstreamLog:    ${skipCount:-0} lines with SKIP in $workDir/build.log (CI and GITHUB_ACTIONS unset)"
   echo
   echo "Overall verdict: ${verdict}"
@@ -362,10 +444,10 @@ inner_main() {
   [[ "$FW_MATCH" == "1" ]] || summary="firmware built ${builtHash} != zeroed ${officialZeroedHash}"
   summary="${summary}, bootloader ${BL_VER} (${BL_TAG}): ${BL_NOTE}"
   if [[ "$verdict" == "reproducible" ]]; then
-    write_verdict "reproducible" "${PRODUCT} v${version} (${firmwareType}) reproducible from the tagged repository via build-docker.sh at core/v${normalizedVersion} (commit ${commit}); ${summary}; official firmware-header signature (offset 5567, 65B) zeroed before SHA-256 comparison."
+    write_verdict "reproducible" "${PRODUCT} v${version} (${firmwareType}) reproducible from the tagged repository via build-docker.sh at core/v${normalizedVersion} (commit ${commit}); ${summary}; official firmware-header signature (offset 5567, 65B) checked with production keys, then zeroed before SHA-256 comparison."
     exit "$EXIT_OK"
   fi
-  write_verdict "not_reproducible" "${PRODUCT} v${version} (${firmwareType}) not reproducible (firmware and bootloader must both match): ${summary}; firmware signature zeroed at offset 5567, 65B."
+  write_verdict "not_reproducible" "${PRODUCT} v${version} (${firmwareType}) not reproducible (firmware and bootloader must both match): ${summary}; firmware signature (offset 5567, 65B) checked with production keys, then zeroed."
   exit "$EXIT_FAIL"
 }
 
@@ -398,9 +480,9 @@ engine() {
   if [[ "$CONTAINER_CMD" == "podman" ]]; then podman --cgroup-manager=cgroupfs "$@"; else docker "$@"; fi
 }
 
-# Results writer (single-line notes; minimal 3-field YAML), printf only.
+# Results writer (single-line notes; the official file's SHA-256 under hashes), printf only.
 write_results() {
-  local verdict="$1" notes="$2" f
+  local verdict="$1" notes="$2" hash="$3" f
   notes="${notes//\\/ }"
   notes="${notes//\"/\'}"
   notes="${notes//$'\n'/ }"
@@ -408,7 +490,7 @@ write_results() {
   # Per-run copy inside the workspace. Deliberately NOT named COMPARISON_RESULTS.yaml:
   # ABS searches its build directory recursively for that name.
   for f in "$RESULTS_FILE" "$workDir/results_${RUN_ID}.yaml"; do
-    printf 'script_version: %s\nverdict: %s\nnotes: "%s"\n' "$SCRIPT_VERSION" "$verdict" "$notes" > "$f"
+    printf 'script_version: %s\nverdict: %s\nnotes: "%s"\nhashes:\n  - %s\n' "$SCRIPT_VERSION" "$verdict" "$notes" "$hash" > "$f"
   done
   RESULTS_WRITTEN=1
   echo -e "${GREEN}Results written to: $RESULTS_FILE${NC}"
@@ -686,7 +768,8 @@ host_main() {
       reproducible|not_reproducible|ftbfs) ;;
       *) no_verdict "unexpected verdict '${v[0]:-}' from the tools container" ;;
     esac
-    write_results "${v[0]}" "${v[1]:-}"
+    [[ "${v[2]:-}" =~ ^[0-9a-f]{64}$ ]] || no_verdict "no SHA-256 of the official file from the tools container"
+    write_results "${v[0]}" "${v[1]}" "${v[2]}"
     echo
     echo "${PRODUCT} verification finished!"
     [[ "${v[0]}" == "reproducible" ]] && exit "$EXIT_OK"
