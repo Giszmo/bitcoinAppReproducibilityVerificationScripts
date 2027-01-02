@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # P.CASH Terminal reproducible build verification, every channel
-# Version:          v0.10.0
+# Version:          v0.11.0
 # Organization:     WalletScrutiny.com
 # Last modified by: Carol (Buzz), Claude Code for Danny
-# Last modified on: 2026-12-22
+# Last modified on: 2027-01-01
 # App ID:           cash.p.terminal
 # Project:          https://github.com/piratecash/pcash-wallet
 #
@@ -12,17 +12,15 @@
 #   p.cash.apk with Firebase        -> master (tag -google), :app:assembleRelease
 #   p.cash.apk without Firebase     -> f-droid (tag -fdroid), :app:assembleRelease -Pfdroid=true
 #   lone base.apk or config split   -> exit 2, no YAML
-# Steps: 1 parse args. 2 no --binary: download + GPG-verify p.cash.apk. 3 classify input, read
-# metadata, detect lineage. 4 build in a pinned container. 5 compare; only EARNED exclusions.
-# 6 results block + COMPARISON_RESULTS.yaml. Rationale: ws-notes script-notes/android/cash.p.terminal/changelog.md
-# Library ws-rb-core (#1023). Fresh Gradle cache per run; ws-buildlock runs in the build container and
-# writes build-lock/build-lock.json (#1000), which never changes the verdict.
+# Steps: download + GPG-verify p.cash.apk (no --binary), read metadata and lineage, build in a pinned
+# container, compare (only EARNED exclusions). Rationale: script-notes/android/cash.p.terminal/changelog.md
+# Library ws-rb-core (#1023). Fresh Gradle cache per run; build-lock/build-lock.json (#1000) never changes the verdict.
+# piratecash's ready-made libraries are listed with sha256, not rebuilt (#1034).
 #
-# For technical analysis and reproducible build verification only; no warranty of any kind.
-# Users are responsible for lawful use. Review before running.
+# For technical analysis only; no warranty of any kind. Users are responsible for lawful use.
 # Exit codes: 0 reproducible; 1 not reproducible, ftbfs or no verdict; 2 wrong input or no library; 130 stopped.
 
-SCRIPT_VERSION="v0.10.0"
+SCRIPT_VERSION="v0.11.0"
 
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_NAME="$(basename -- "$SCRIPT_PATH")"
@@ -30,7 +28,7 @@ SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
 echo "${SCRIPT_NAME} $SCRIPT_VERSION sha256:${SCRIPT_SHA256}"
 
-# No -e and no ERR trap: diff, cmp and grep -c return 1 on legitimate results; each failure is handled where it happens.
+# No -e: diff, cmp and grep -c return 1 on legitimate results; failures are handled where they happen.
 set -uo pipefail
 
 # ---- WalletScrutiny library (GitLab #1023), pinned by sha256: standard loader ----
@@ -42,6 +40,17 @@ else
   case "$WS_LIB_P" in ''|*[!0-9]*) WS_LIB_P="";; esac
   { [ -n "$WS_LIB_P" ] && kill -0 "$WS_LIB_P" 2>/dev/null; } || rm -f -- "$WS_LIB_DIR0/COMPARISON_RESULTS.yaml"
 fi
+# A1: no host curl, every download runs in a digest-pinned container.
+CURL_IMG="docker.io/curlimages/curl@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40"
+ws_dl() {  # ws_dl URL OUT: 0 when downloaded
+  local e; local -a c
+  for e in podman docker; do
+    [[ -z "${WS_ENGINE:-}" || "$WS_ENGINE" == "$e" ]] && command -v "$e" >/dev/null 2>&1 || continue
+    c=("$e"); [[ "$e" != podman ]] || c+=(--cgroup-manager=cgroupfs)
+    "${c[@]}" run --rm --entrypoint curl "$CURL_IMG" -fsSL --retry 3 --retry-max-time 120 --max-time 600 "$1" < /dev/null > "$2" && return 0
+  done
+  return 1
+}
 WS_LIB=ws-rb-core WS_LIB_VERSION=1.1.0
 WS_LIB_REV=3bafe3b5961f11bcf1fa4fbbe3f4f206d53a61d0 WS_LIB_SHA256=4f0920dc8edb1e07aefbb4748d72fd3cc011eb769aaa40de8b5a6a9026312c7e
 ws_lib_load() {
@@ -57,7 +66,7 @@ ws_lib_load() {
     f="$c/$WS_LIB_SHA256.sh"
     if ! ws_lib_ok "$f"; then
       u="https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/$WS_LIB_REV/scripts/rb/lib/$WS_LIB-$WS_LIB_VERSION.sh"
-      curl -fsSL --max-time 60 -o "$f.$$" "$u" 2>/dev/null && ws_lib_ok "$f.$$" && mv -f "$f.$$" "$f"
+      ws_dl "$u" "$f.$$" 2>/dev/null && ws_lib_ok "$f.$$" && mv -f "$f.$$" "$f"
       rm -f "$f.$$"
     fi
   fi
@@ -73,8 +82,8 @@ ws_lib_load
 APP_ID="cash.p.terminal"
 REPO_URL="https://github.com/piratecash/pcash-wallet"
 GPG_FPR="8A47C2ABED2839E671B50620A6F0CB1BB25FFE99"
-BUILDLOCK_REV="0a995d9fa779ac6083b30a5269a689643d6b26b2"
-BUILDLOCK_SHA256="9212174e1260ab554640148c9de3db732f26ab550a7357ec805d146428f07b97"
+BUILDLOCK_REV="7bbfddeced309af0ceef550c7b7254df2ad19bec"   # ws-buildlock 0.5.3
+BUILDLOCK_SHA256="8e5e50a4aea6d1b2db3399528151b92cb5573c9abdbe41fcd079dfb9759cedfd"
 
 banner() { printf '\n== %s ==\n  %s\n' "$*" "$(date)"; }
 section() { printf -- '\n-- %s --\n' "$*"; }
@@ -106,8 +115,7 @@ USAGE
 while [[ $# -gt 0 ]]; do
   case $1 in
     --version)      require_arg --version "${2:-}"; version_arg="$2"; shift 2 ;;
-    --binary)       require_arg --binary  "${2:-}"; binary_arg="$2";  shift 2 ;;
-    --apk)          require_arg --apk     "${2:-}"; binary_arg="$2";  shift 2 ;;
+    --binary|--apk) require_arg "$1"      "${2:-}"; binary_arg="$2";  shift 2 ;;
     --arch)         require_arg --arch    "${2:-}"; arch_arg="$2";    shift 2 ;;
     --type)         require_arg --type    "${2:-}"; type_arg="$2";    shift 2 ;;
     --git-revision) require_arg --git-revision "${2:-}"; rev_arg="$2"; shift 2 ;;
@@ -151,10 +159,6 @@ MEM_ARGS=()
 # shellcheck disable=SC2046
 crun() { ws_ctr run --rm $(ws_user_flags) -e HOME=/tmp "${MEM_ARGS[@]}" "$@"; }
 
-section "PRE-FLIGHT: HOST TOOL CHECK"
-printf "  %-10s OK  (%s)\n" "$WS_ENGINE" "$(command -v "$WS_ENGINE")"
-echo "  Nothing else on the host: JDK, SDK, gpg, apktool run in the container."
-
 IMG="localhost/ws-pcash:${WS_RUN_ID}"
 ws_workspace pcash "${version_arg:-provided}"
 workspace="$WS_WORKDIR"
@@ -171,7 +175,6 @@ ws_cleanup_hook() { [[ -z "$img_ctx" ]] || rm -rf "$img_ctx"; }
 
 banner "P.CASH TERMINAL WALLET - REPRODUCIBLE BUILD VERIFICATION"
 cat <<EOF
- Script:    ${SCRIPT_NAME} $SCRIPT_VERSION
  App ID:    ${APP_ID}
  Repo:      ${REPO_URL}
  Binary:    ${binary_arg:-<download v${version_arg:-latest}-${DL_CHANNEL} from GitHub Releases>}
@@ -186,20 +189,21 @@ cat > "${img_ctx}/Dockerfile" <<'DOCKERFILE_END'
 FROM docker.io/library/ubuntu:24.04@sha256:a08e551cb33850e4740772b38217fc1796a66da2506d312abe51acda354ff061
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    openjdk-21-jdk-headless git unzip zip wget curl ca-certificates binutils python3 gnupg && \
+    openjdk-21-jdk-headless git unzip zip curl ca-certificates binutils python3 gnupg && \
   rm -rf /var/lib/apt/lists/*
 ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
 ENV ANDROID_HOME=/opt/android-sdk
 ENV ANDROID_SDK_ROOT=/opt/android-sdk
 ENV PATH="${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${JAVA_HOME}/bin:${PATH}"
 RUN mkdir -p ${ANDROID_HOME}/cmdline-tools && cd ${ANDROID_HOME}/cmdline-tools && \
-  wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O c.zip && \
+  curl -fsSL --retry 3 -o c.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip && \
+  echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  c.zip" | sha256sum -c - && \
   unzip -q c.zip && rm c.zip && mv cmdline-tools latest
 RUN yes | sdkmanager --licenses >/dev/null && \
-  sdkmanager "platforms;android-36" "platforms;android-37.0" "build-tools;36.0.0" "platform-tools" >/dev/null
-RUN cd /opt && curl -fsSL -o bundletool.jar https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar && \
+  sdkmanager "platforms;android-36" "platforms;android-37.0" "platforms;android-37.1" "build-tools;36.0.0" "platform-tools" >/dev/null
+RUN cd /opt && curl -fsSL --retry 3 -o bundletool.jar https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar && \
   echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  bundletool.jar" | sha256sum -c - && \
-  curl -fsSL -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar && \
+  curl -fsSL --retry 3 -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar && \
   echo "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423  apktool.jar" | sha256sum -c - && \
   chmod 0644 bundletool.jar apktool.jar
 RUN mkdir -p /tmp/afw /build && chmod 0777 /tmp /tmp/afw /build
@@ -218,19 +222,20 @@ if [[ "$NEED_DOWNLOAD" -eq 1 ]]; then
 #!/bin/bash
 set -uo pipefail
 cd /output || exit 1
+get() { curl -fsSL --retry 3 --retry-all-errors --connect-timeout 30 "$@"; }
 H=(); [[ -n "${GITHUB_TOKEN:-}" ]] && H=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
 if [[ -z "$VER" ]]; then
-  VER="$(curl -fsSL "${H[@]}" https://api.github.com/repos/piratecash/pcash-wallet/releases/latest \
+  VER="$(get "${H[@]}" https://api.github.com/repos/piratecash/pcash-wallet/releases/latest \
     | sed -n 's/.*"tag_name": *"v\([^"-]*\)-[a-z]*".*/\1/p' | head -1)"
 fi
 [[ -n "$VER" ]] || { echo "FATAL: could not resolve the latest release"; exit 1; }
 tag="v${VER}-${CH}"; echo "Release tag: ${tag}"
 for f in p.cash.apk p.cash.apk.asc p.cash.apk.sha256 p.cash.apk.sha256.asc; do
   echo "  fetching ${f}"
-  curl -fsSL --retry 3 --connect-timeout 30 -o "$f" "${REPO}/releases/download/${tag}/${f}" \
+  get -o "$f" "${REPO}/releases/download/${tag}/${f}" \
     || { echo "FATAL: cannot download ${f} of ${tag}"; exit 1; }
 done
-curl -fsSL -o pubkey.asc "https://raw.githubusercontent.com/piratecash/pcash-wallet/${tag}/security/piratecash-release-public-key.asc" \
+get -o pubkey.asc "https://raw.githubusercontent.com/piratecash/pcash-wallet/${tag}/security/piratecash-release-public-key.asc" \
   || { echo "FATAL: cannot fetch the release public key"; exit 1; }
 export GNUPGHOME=/tmp/gnupg; mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
 gpg --batch --import pubkey.asc 2>&1 | sed 's/^/  /'
@@ -336,8 +341,8 @@ meta() { cat "${META_DIR}/$1.txt" 2>/dev/null || echo "${2:-}"; }
 KIND="$(meta kind unknown)"
 case "$KIND" in
   play|apk) ;;
-  lonebase)  ws_invalid "--binary is a Play base.apk without the config splits its manifest requires. Pass the whole split set as one directory (one kind-9401 bundle)." ;;
-  lonesplit) ws_invalid "--binary holds config split(s) without their base APK; a split alone cannot be verified. Pass the whole set as one directory." ;;
+  lonebase)  ws_invalid "--binary is a Play base.apk without the config splits its manifest requires. Pass the whole split set as one directory." ;;
+  lonesplit) ws_invalid "--binary holds config split(s) without their base APK. Pass the whole split set as one directory." ;;
   multibase) ws_invalid "--binary holds more than one base APK." ;;
   mixed)     ws_invalid "--binary holds APKs of different packages or versionCodes." ;;
   empty)     ws_invalid "--binary directory is empty." ;;
@@ -369,8 +374,6 @@ if [[ -n "$want_abi" ]]; then
 fi
 [[ -n "$wallet_version" && "$wallet_version" != "unknown" ]] || ws_invalid "Could not read versionName from the APK"
 ws_ok "Version: $wallet_version (versionCode $version_code)"
-ws_info    "Signer SHA-256:   ${signer}"
-ws_info    "$(basename "$apk_file") SHA-256: ${app_hash}"
 [[ -n "$version_arg" && "$version_arg" != "$wallet_version" ]] && \
   ws_warn "--version was '${version_arg}' but the APK reports '$wallet_version'; using the binary's value"
 
@@ -426,7 +429,8 @@ export GRADLE_USER_HOME=/gradle-home
 
 echo "=== Clone ${REPO_URL} === $(date)"
 SRC=/build/pcash-wallet-android
-git clone "$REPO_URL" "$SRC" || { echo "FATAL: clone failed"; exit 5; }
+for i in 1 2 3; do rm -rf "$SRC"; git clone "$REPO_URL" "$SRC" && break; sleep $((i * 10)); done
+[[ -d "$SRC/.git" ]] || { echo "FATAL: clone failed"; exit 5; }
 cd "$SRC"
 git config --global --add safe.directory "$SRC"
 
@@ -465,7 +469,6 @@ else
   while read -r c; do echo "  ${c:0:10}  $(git log -1 --format=%s "$c" | cut -c1-60)"; done < /output/mc.txt
   [[ "$n" -eq 0 ]] && { echo "FATAL: no master commit declares versionName ${WANT_VNAME} with versionCode ${WANT_VCODE}."; exit 4; }
   GIT_REF="$(tail -1 /output/mc.txt)"
-  [[ "$n" -gt 1 ]] && echo "AMBIGUOUS: ${n} commits share this versionName+versionCode; building the oldest."
 fi
 printf '%s\n' "$n" > /output/candidate-count.txt
 
@@ -492,15 +495,23 @@ if ! git diff-index --quiet HEAD --; then
   exit 2
 fi
 
+# The committed wrapper jar against Gradle's published checksum (C11): this script's pin, else Gradle's site.
+WJ="$(sha256sum gradle/wrapper/gradle-wrapper.jar | cut -d' ' -f1)"
+WV="$(sed -n 's/^distributionUrl=.*gradle-\([0-9][0-9.]*\)-.*/\1/p' gradle/wrapper/gradle-wrapper.properties)"
+WP=b3a875ddc1f044746e1b1a55f645584505f4a10438c1afea9f15e92a7c42ec13   # Gradle 9.3.1
+[[ "$WJ" == "$WP" ]] || WP="$(curl -fsSL --retry 3 "https://services.gradle.org/distributions/gradle-${WV}-wrapper.jar.sha256")"
+[[ -n "$WJ" && "$WJ" == "$WP" ]] || { echo "FATAL: gradle-wrapper.jar ${WJ:-missing} is not the one Gradle published for ${WV:-?} (${WP:-no answer})"; exit 9; }
+echo "gradle-wrapper.jar ${WJ}: as published by Gradle"
+git ls-files | grep -E '\.(aar|jar|so|a|dll|dylib|klib)$' | grep -vx gradle/wrapper/gradle-wrapper.jar | xargs -rd '\n' sha256sum > /output/committed-binaries.txt
+
 echo "=== Toolchain ==="; java -version 2>&1; ./gradlew --version 2>&1 | sed -n '1,12p'
 echo "=== Gradle: ./gradlew clean ${TASK} ${GFLAGS} === $(date)"
 ./gradlew --no-daemon --max-workers=2 clean "$TASK" $GFLAGS > /output/gradle-build.log 2>&1
 rc=$?
 tail -60 /output/gradle-build.log
 if [[ $rc -ne 0 ]]; then
-  L=/output/gradle-build.log
   (( rc >= 128 )) && { echo "FATAL: gradle killed by signal $((rc - 128))"; exit 6; }
-  echo "FATAL: gradle build failed (exit ${rc}) - full log at $L"; exit 3
+  echo "FATAL: gradle build failed (exit ${rc})"; exit 3
 fi
 mkdir -p /output/built
 
@@ -538,19 +549,18 @@ else
     || { echo "FATAL: could not extract bundletool's splits"; exit 7; }
 fi
 echo "=== built APKs ==="; sha256sum /output/built/*.apk
-np=0; for a in /output/built/*.apk; do grep -q 'assets/dexopt/baseline.prof' <<<"$(unzip -l "$a" 2>/dev/null)" && np=$((np + 1)); done
-echo "built: baseline.prof in ${np} APK(s)"
 
-grep -Eo 'https://jitpack\.io/[^ ]+\.(aar|jar|pom)' /output/gradle-build.log 2>/dev/null | sort -u > /output/jitpack-artifacts.txt
-find "$GRADLE_USER_HOME/caches/modules-2/files-2.1" -path '*com.github.piratecash*' -name '*.aar' -print0 2>/dev/null \
-  | xargs -0 -r sha256sum > /output/aar-hashes.txt 2>&1
-echo "JitPack URLs: $(wc -l < /output/jitpack-artifacts.txt), piratecash AARs: $(wc -l < /output/aar-hashes.txt)"
+# C11: every ready-made piratecash library Gradle downloaded: name, version, file, sha256.
+find "$GRADLE_USER_HOME/caches/modules-2/files-2.1" -path '*/com.github.piratecash*' \( -name '*.aar' -o -name '*.jar' \) ! -name '*-sources.jar' \
+  | sort | while IFS= read -r f; do IFS=/ read -r g a v _ n <<<"${f#*/files-2.1/}"
+    printf '%s\t%s\t%s\t%s\n' "$g:$a" "$v" "$n" "$(sha256sum "$f" | cut -d' ' -f1)"; done > /output/developer-libraries.tsv
+echo "piratecash libraries: $(wc -l < /output/developer-libraries.tsv), committed binaries besides the wrapper: $(wc -l < /output/committed-binaries.txt)"
 if [[ -f /bl/ws-buildlock.sh ]]; then
   echo "=== Build record: ws-buildlock (verdict unaffected) ==="
   if echo "${BL_SHA}  /bl/ws-buildlock.sh" | sha256sum -c --quiet -; then
     bash /bl/ws-buildlock.sh --out /lock --gradle-home "$GRADLE_USER_HOME" --src "$SRC" --app-id "$APP_ID" \
       --version "$WANT_VNAME" --platform android --commit "$(git rev-parse HEAD)" > /output/build-lock.log 2>&1
-    echo "ws-buildlock exit $?"
+    echo "ws-buildlock exit $?"; grep -F '[WARN]' /output/build-lock.log
   else echo "ws-buildlock.sh altered after its check: skipped"; fi
 fi
 echo "=== Build complete $(date) ==="
@@ -558,7 +568,7 @@ BUILD_END
 
 MODE=play; [[ "$KIND" == apk ]] && MODE=apk
 BL_ARGS=()
-if curl -fsSL --max-time 60 -o "${img_ctx}/ws-buildlock.sh" "https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/${BUILDLOCK_REV}/scripts/rb/ws-buildlock.sh" < /dev/null \
+if ws_dl "https://gitlab.com/walletscrutiny/walletScrutinyCom/-/raw/${BUILDLOCK_REV}/scripts/rb/ws-buildlock.sh" "${img_ctx}/ws-buildlock.sh" \
    && [[ "$(ws_sha256 "${img_ctx}/ws-buildlock.sh")" == "$BUILDLOCK_SHA256" ]]; then
   BL_ARGS=(--volume "${img_ctx}/ws-buildlock.sh:/bl/ws-buildlock.sh:ro")
 else ws_warn "build-lock skipped: no ws-buildlock.sh with sha256 ${BUILDLOCK_SHA256}."; fi
@@ -584,6 +594,7 @@ if [[ $BUILD_RC -ne 0 ]]; then
     4) abort "No published source revision found (${rev_source}${build_rev:+: $build_rev}); nothing built. A finding, not a build result $OFF" ;;
     5) abort "Clone or a download failed on the network." ;;
     6) abort "Build killed or out of memory/disk (raise MEM_LIMIT or free space)." ;;
+    9) abort "The committed gradle-wrapper.jar could not be confirmed against Gradle's published checksum." ;;
     *) abort "Build container failed outside the build (exit ${BUILD_RC}: checkout, tooling, runtime or stop)." ;;
   esac
 fi
@@ -609,7 +620,6 @@ if [[ -n "$git_hash" && -n "$built_hash_expect" ]]; then
   [[ "${git_hash%%-*}" == "$built_hash_expect" ]] && ws_ok "Revision cross-check: official GIT_HASH matches the built commit (${built_hash_expect})" \
     || ws_warn "Revision cross-check MISMATCH: binary reports '${git_hash}', built commit is '${built_hash_expect}'"
 fi
-ws_info "Release tag: ${tag_info}"
 
 banner "PHASE 2: COMPARISON (per APK / per split)"
 
@@ -758,7 +768,6 @@ for cfg in $(printf '%s\n' "${!OFF[@]}" "${!BLT[@]}" | sort -u); do
   c_mani=$(grep -cx 'Files /tmp/o/AndroidManifest\.xml and /tmp/b/AndroidManifest\.xml differ' <<<"$raw")
   c_arsc=$(grep -cx 'Files /tmp/o/resources\.arsc and /tmp/b/resources\.arsc differ' <<<"$raw")
   a_sign=0; a_stamp=0; a_mani=0; a_arsc=0
-  echo "  accepted-class evidence"
   [[ "$c_sign" -gt 0 ]] && { a_sign=$c_sign
     echo "      signing: ${c_sign} official-only root META-INF signature file(s)"; }
   if [[ "$c_stamp" -gt 0 ]]; then
@@ -784,8 +793,6 @@ for cfg in $(printf '%s\n' "${!OFF[@]}" "${!BLT[@]}" | sort -u); do
 done
 
 echo "TOTALS ${RAW} ${SIGN} ${STAMP} ${MANI} ${ARSC} ${UNACC} ${MISSING}" >> /out/summary.txt
-echo ""
-echo "=== comparison complete: raw ${RAW}, unaccounted ${UNACC}, unmatched ${MISSING} ==="
 CMP_END
 
 crun --volume "$OFFICIAL_DIR:/official:ro" --volume "${BUILD_DIR}/built:/built:ro" --volume "${CMP_DIR}:/out" \
@@ -823,6 +830,8 @@ else
   ws_warn "Verdict: not_reproducible -- ${t_unacc} unaccounted difference(s)"
   VERDICT="not_reproducible"; EXIT_CODE=1
 fi
+LIBS="${BUILD_DIR}/developer-libraries.tsv"; n_libs="$(grep -c . "$LIBS" 2>/dev/null)"; n_libs="${n_libs:-0}"
+committed="$(paste -sd' ' "${BUILD_DIR}/committed-binaries.txt" 2>/dev/null)"
 if [[ "$KIND" == play ]]; then SIGNER_NOTE="Play App Signing's key, not the developer key"
 else SIGNER_NOTE="the key that signed this APK"; fi
 
@@ -840,12 +849,15 @@ candidateCommits: ${candidate_count:-1}
 gitHashInBinary: ${git_hash:-none}
 agpVersion:      official ${official_agp:-?}, built revision ${built_agp:-?}
 gradle:          ${TASK} ${GRADLE_FLAGS}${FLAG_WHY:+ (${FLAG_WHY})}
-depProvenance:   JitPack deps consumed as published binaries, not rebuilt from source
+devLibraries:    ${n_libs} ready-made piratecash files from JitPack, not rebuilt yet: ${LIBS}
+committedBins:   gradle-wrapper.jar (as published by Gradle)${committed:+; ${committed}}
 
  Publish appHash: $(basename "$apk_file") as supplied/downloaded. Built hashes (comparison log)
  are never the official hash. signer is ${SIGNER_NOTE}.
  build-lock.json (attach as output file): ${BUILD_LOCK_FILE:-none}
 EOF
 
-ws_write_yaml "${VERDICT}" "${CHANNEL}, ${LINEAGE} lineage detected from contents ($google_signals). Revision ${built_ref:-unknown} from ${rev_source}; tag ${tag_info}. Built ${TASK} ${GRADLE_FLAGS}${FLAG_WHY:+ (${FLAG_WHY})}. ${raw_total} raw difference(s), ${t_acc} earned exclusions: signing ${t_sign}, SourceStamp ${t_stamp}, Play manifest meta-data ${t_mani}, resources.arsc ${t_arsc} (only if decoded res/ is identical or differs only by the random Crashlytics mapping_file_id, Danny 2026-10-12; that ID on ${t_mfid} APK(s)). ${t_unacc} unaccounted, ${t_missing} unmatched; the verdict is judged on these alone. Official $(basename "$apk_file") SHA-256 ${app_hash}. JitPack deps were consumed as published binaries, not rebuilt from source." "${HASHES[@]}"
+ws_write_yaml "${VERDICT}" "${CHANNEL}, ${LINEAGE} lineage detected from contents ($google_signals). Revision ${built_ref:-unknown} from ${rev_source}; tag ${tag_info}. Built ${TASK} ${GRADLE_FLAGS}${FLAG_WHY:+ (${FLAG_WHY})}. ${raw_total} raw difference(s), ${t_acc} earned exclusions: signing ${t_sign}, SourceStamp ${t_stamp}, Play manifest meta-data ${t_mani}, resources.arsc ${t_arsc} (only if decoded res/ is identical or differs only by the random Crashlytics mapping_file_id, Danny 2026-10-12; that ID on ${t_mfid} APK(s)). ${t_unacc} unaccounted, ${t_missing} unmatched. Official $(basename "$apk_file") SHA-256 ${app_hash}. Committed binaries: gradle-wrapper.jar (as published by Gradle)${committed:+; ${committed}}.
+Ready-made libraries by piratecash, downloaded from JitPack, not rebuilt yet (${n_libs} files: name, version, sha256). They include the code for seeds, keys and signing, and do not change the verdict:
+$(awk -F'\t' '{sub(/^com\.github\.piratecash\.?/, "", $1); sub(/^:/, "", $1); print "- " $1 " " $2 " " $4}' "$LIBS" 2>/dev/null)" "${HASHES[@]}"
 exit "${EXIT_CODE}"
