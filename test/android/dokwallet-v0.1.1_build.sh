@@ -1,35 +1,35 @@
 #!/usr/bin/env bash
-# dokwallet-v0.1.0_build.sh - reproducible-build check of Dok Wallet (Android)
-# Version:          v0.1.0
+# dokwallet-v0.1.1_build.sh - reproducible-build check of Dok Wallet (Android)
+# Version:          v0.1.1
 # Organization:     WalletScrutiny.com
 # Last modified by: Claude Opus 5.6 for Danny Garcia
-# Last modified on: 2026-12-28
+# Last modified on: 2027-01-02
 # Project:          https://github.com/KM-opensource-crypto-wallet/mobile_app
 # App ID:           com.dok.wallet
 # License: MIT. Changelog: script-notes/android/com.dok.wallet/changelog.md
 #
-# Dok Wallet is a React Native 0.86 app (Hermes, four ABIs), built by the developer on a Mac at Codemagic. Its only
-# official Android source is Google Play, so --binary takes a directory with base.apk and split_config.*.apk.
-# Steps: read the splits, clone the commit, read the private build values from the official app, build the bundle on
-# Linux with the developer's tool versions and folder paths, make splits with bundletool, compare every split file by
-# file, list the native libraries, write COMPARISON_RESULTS.yaml beside this script.
+# Dok Wallet is a React Native 0.86 app (Hermes, four ABIs), built by the developer on a Mac at Codemagic. The
+# Android app is only on Google Play, so --binary takes a directory of splits.
+# Steps: clone the source at the tag dokwallet-android-v<version>-build<versionCode> (no such tag: no verdict), read the
+# private build values from the official app, build the bundle on Linux with the developer's tool versions and folder
+# paths, make splits with bundletool, compare them file by file, write COMPARISON_RESULTS.yaml beside this script.
 #
-# Private values: the build needs 17 values and a google-services.json that the developer keeps private. They are
-# read from the official app during the run, without network. Only their names are printed: logs are masked, and a
-# value found in a log or report file means no verdict. They and the build caches are deleted when the run ends.
-# A match proves nothing about them. built/ holds them like the official app does: do not upload that folder.
+# Private values: the build needs 17 values and a google-services.json that the developer keeps private. They are read
+# from the official app, without network, so a match proves nothing about them. Only their names are printed: logs are
+# masked, and a value found in a log or report means no verdict. They and the build caches are deleted at the end.
+# built/ holds them like the official app does: do not upload that folder.
 #
-# The build machine's network address (react_native_dev_server_ip) is not copied: it counts as a difference.
 # A difference is accepted only for a named, checked reason: signature files, what Google Play adds to splits, or a
-# resources.arsc that decodes to the same resources. Everything else counts, libraries built on a Mac included.
+# resources.arsc that decodes to the same resources. Everything else counts, also libraries built on a Mac and the
+# build machine's network address (react_native_dev_server_ip), which is not copied.
 #
 # build-lock.json never changes the verdict. A network, memory or tool failure gives no verdict. So does a failed
-# Gradle build: the developer builds on a Mac, so a failure on Linux does not show that the source is broken.
+# Gradle build: the developer builds on a Mac, so that does not show that the source is broken.
 # Disclaimer: provided as-is, without warranty, for reproducible-build verification only; not a security audit.
 # Use only where authorized and lawful.
 # Exit: 0 reproducible; 1 not reproducible or no verdict; 2 invalid input or no library; 130 stopped.
 
-SCRIPT_VERSION="v0.1.0"
+SCRIPT_VERSION="v0.1.1"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "$SCRIPT_PATH" 2>/dev/null | awk '{print $1}')"; SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
 echo "$(basename "$SCRIPT_PATH") $SCRIPT_VERSION sha256:${SCRIPT_SHA256}"
@@ -85,8 +85,8 @@ APKTOOL_SHA256="dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423
 # Committed binaries: the wrapper jar Gradle publishes for 9.0.0 and 9.1.0; wallet-core as Trust Wallet publishes it.
 WRAPPER_SHA256="76805e32c009c0cf0dd5d206bddc9fb22ea42e84db904b764f3047de095493f3"
 WALLETCORE_SHA256="492dbb8f92791448f8ab0ede711b7f185deba102da6a7173d61a2d61e96bac32"
-BUILDLOCK_REV="010ccd795bc19e2d7dfedd09e06b8f7dd6706e41"      # ws-buildlock 0.5.1
-BUILDLOCK_SHA256="b6fd96c054761bece504948c85a2a51c05e29188dfcbc4765b01185ce436b21d"
+BUILDLOCK_REV="7bbfddeced309af0ceef550c7b7254df2ad19bec"      # ws-buildlock 0.5.3
+BUILDLOCK_SHA256="8e5e50a4aea6d1b2db3399528151b92cb5573c9abdbe41fcd079dfb9759cedfd"
 VALUE_NAMES="DOK_WALLET_BASE_URL ATTEST_WORKER_BASE_URL REDUX_KEYCHAIN_NAME REDUX_SHARED_PREFERENCE_NAME REDUX_KEY DOKWALLET_WALLET_CONNECT_ID KIMLWALLET_WALLET_CONNECT_ID DOK_WALLET_GOOGLE_WEB_CLIENT_ID KIML_WALLET_GOOGLE_WEB_CLIENT_ID WALLET_BACKUP_SECRET BREEZ_API_KEY DOK_ANDROID_PLAY_INTEGRITY_PROJECT_NUMBER DOK_WALLET_ONESIGNAL_APP_ID KIML_WALLET_ONESIGNAL_APP_ID DOK_WALLET_SENTRY_DSN KIML_WALLET_SENTRY_DSN SECURE_STORE_KEYCHAIN_NAME"
 GOOGLE_NAMES="google_app_id google_api_key gcm_defaultSenderId google_storage_bucket project_id default_web_client_id firebase_database_url"
 
@@ -97,8 +97,8 @@ usage() {
   cat <<USAGE
 Usage: $(basename "$SCRIPT_PATH") --binary <directory> [options]
  --binary, --apk    Directory with the Google Play splits of one phone (base.apk + split_config.*.apk)
- --version          e.g. 3.46; must agree with the APK
- --commit           Commit of mobile_app. Known for 3.46; other versions need a tag or this option
+ --version          e.g. 3.47; must agree with the APK
+ --commit           Commit of mobile_app, instead of the release tag
  --arch             Must agree with the official splits. --type: accepted, not used
 Environment: WS_DEVICE_SDK (Android API level of the phone the splits came from, default 36),
 MEM_LIMIT (container memory limit; default 24g with docker, none with podman).
@@ -120,14 +120,13 @@ while [[ $# -gt 0 ]]; do
     *)              ws_unknown_arg "$1" "${2:-}"; shift "$WS_SHIFT" ;;
   esac
 done
-[[ -z "$version_arg" || "$version_arg" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || inv "Invalid --version '${version_arg}' (expected e.g. 3.46)"
+[[ -z "$version_arg" || "$version_arg" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || inv "Invalid --version '${version_arg}' (expected e.g. 3.47)"
 [[ -z "$commit_arg" || "$commit_arg" =~ ^[0-9a-f]{40}$ ]] || inv "--commit must be 40 hex digits"
 [[ -n "$binary_arg" ]] || { usage; inv "--binary is required: the app is only on Google Play, which this script cannot download from"; }
 SDK="${WS_DEVICE_SDK:-36}"; [[ "$SDK" =~ ^[0-9]+$ ]] || inv "WS_DEVICE_SDK must be a number, not '${SDK}'"
 [[ "$WS_CALLER_DIR" != *[:$'\n']* ]] || inv "The current folder's path must not contain a colon or a newline"
 
-[[ -e "$binary_arg" ]] || inv "--binary not found: ${binary_arg}"
-[[ -d "$binary_arg" ]] || inv "--binary must be the directory with base.apk and its splits, not one file"
+[[ -d "$binary_arg" ]] || inv "--binary must be the directory with base.apk and its splits: ${binary_arg}"
 binary_arg="$(readlink -f "$binary_arg")"
 [[ -f "${binary_arg}/base.apk" ]] || inv "The --binary directory has no base.apk: ${binary_arg}"
 shopt -s nullglob; all=("$binary_arg"/*.apk); cfgs=("$binary_arg"/split_config.*.apk); shopt -u nullglob
@@ -146,7 +145,6 @@ ws_engine
 
 CN="dokwallet-${WS_RUN_ID}"
 for c in meta clone values blget build render cmp check; do ws_track_container "${CN}-${c}"; done
-# Rootless podman cannot always set a memory limit.
 MEM_ARGS=(); [[ "$WS_ENGINE" == podman ]] || MEM_LIMIT="${MEM_LIMIT-24g}"
 [[ -z "${MEM_LIMIT:-}" ]] || MEM_ARGS=(--memory="$MEM_LIMIT")
 # shellcheck disable=SC2046
@@ -159,7 +157,6 @@ bg() { local rc=0 log="$1"; shift
   wait "$BG" || rc=$?
   BG=""; return "$rc"; }
 kill_tree() { local k; for k in $(ps -o pid= --ppid "$1" 2>/dev/null); do kill_tree "$k"; done; kill "$1" 2>/dev/null; return 0; }
-# The private values and build caches go on every exit.
 drop_private() {
   local c; [[ -n "$WS" && -d "$WS" ]] || return 0
   for c in values build cmp check; do ws_ctr rm -f "${CN}-${c}" &>/dev/null || true; done
@@ -181,7 +178,6 @@ for f in "${INPUTS[@]}"; do
 done
 
 ws_section "Build container image"
-# The developer's versions of Node, JDK, build tools and NDK.
 cat > "${CTX}/Dockerfile" <<DOCKERFILE_END
 FROM docker.io/library/node:24.24.0-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f
 ENV DEBIAN_FRONTEND=noninteractive TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8
@@ -208,7 +204,7 @@ RUN mkdir -p ${MAC_HOME} /tmp/afw && chmod 0777 /Users ${MAC_HOME} /tmp/afw
 WORKDIR ${MAC_HOME}
 DOCKERFILE_END
 bg "${CTX}/image.log" ws_ctr build -t "$IMG" -f "${CTX}/Dockerfile" "$CTX" \
-  || nov "The build image could not be built (see ctx/image.log)."
+  || nov "No build image (see ctx/image.log)."
 
 ws_section "Official splits"
 cat > "${CTX}/meta.sh" <<'META_END'
@@ -267,24 +263,24 @@ done
 abij="$(printf '"%s",' "${ABIS[@]}")"; locj="$(printf '"%s",' "${LOCS[@]}")"
 printf '{"supportedAbis":[%s],"supportedLocales":[%s],"screenDensity":%s,"sdkVersion":%s}\n' "${abij%,}" "${locj%,}" "${DEN:-480}" "$SDK" > "${BLD}/device-spec.json"
 
-# The developer named these commits for 3.46. They tag releases from 3.47 on.
+# 3.46 has no tag; the developer named these commits. Releases are tagged from 3.47 on.
 commit="$commit_arg"; networks=""; rev_source="--commit"
-if [[ -z "$commit" && "$vname" == 3.46 ]]; then
+if [[ -z "$commit" && "$vname/$vcode" == 3.46/10336 ]]; then
   commit=9523d449e9bc652e377d91d2f4cf6d55f69a3ceb; networks=42274c435c27900ba23af7042b95312a958cda34
-  rev_source="named by the developer, https://github.com/KM-opensource-crypto-wallet/mobile_app/issues/164"
-  [[ "$vcode" == 10336 ]] || ws_warn "The developer named these commits for versionCode 10336; the official app has ${vcode}"
+  rev_source="named by the developer, ${REPO_URL}/issues/164"
 fi
 ws_section "Source: ${REPO_URL}"
-# Exit 4: no such commit or tag. 5: the script does not fit this release.
+# Exit 4: no such tag or commit. 5: the script does not fit this release.
 cat > "${CTX}/clone.sh" <<'CLONE_END'
 #!/bin/bash
 set -uo pipefail
-V="$1"; C="$2"; N="$3"
+T="dokwallet-android-v$1-build$2"; C="$3"; N="$4"
 die() { echo "FATAL: $2"; exit "$1"; }
 git clone -q "$REPO_URL" /out/src && cd /out/src || die 1 "clone failed"
 if [[ -z "$C" ]]; then
-  for t in "v$V" "$V"; do ! c="$(git rev-parse -q --verify "refs/tags/$t^{commit}")" || { C="$c"; echo "TAG=$t" > /out/src.env; }; done
-  [[ -n "$C" ]] || die 4 "the repository has no tag $V or v$V"
+  C="$(git rev-parse -q --verify "refs/tags/$T^{commit}")" || { t="$(git tag -l "${T%-*}-*")"; die 4 "no tag $T. Tags of this version: ${t:-none}"; }
+  ts="not signed"; ! git cat-file tag "$T" 2>/dev/null | grep -q '^-----BEGIN .*SIGNATURE' || ts="signed, not checked"
+  printf 'TAG=%s\nTAGSIG=%s\n' "$T" "$ts" > /out/src.env
 fi
 git cat-file -e "$C^{commit}" 2>/dev/null || git fetch -q origin "$C" || die 4 "commit $C is not in the repository"
 git checkout -q "$C" && git submodule update -q --init --recursive || die 1 "checkout of $C failed"
@@ -296,33 +292,34 @@ fi
 # Signatures are reported, not checked: no key is pinned here.
 tags="$(git for-each-ref --points-at HEAD --format='%(refname:short) (%(objecttype))' refs/tags | paste -sd' ')"
 sig="not signed"; ! git cat-file commit HEAD | grep -q '^gpgsig' || sig="signed, not checked"
-{ echo "COMMIT=$(git rev-parse HEAD)"; echo "NETWORKS=$(git -C "$S" rev-parse HEAD)"; echo "PIN=$pin"; echo "TAGS=$tags"; echo "SIG=$sig"; } >> /out/src.env
+printf '%s\n' "COMMIT=$(git rev-parse HEAD)" "NETWORKS=$(git -C "$S" rev-parse HEAD)" "PIN=$pin" "TAGS=$tags" "SIG=$sig" >> /out/src.env
 cat /out/src.env
 unfit() { die 5 "$1"; }
-grep -q "ndkVersion = \"$NDK_VERSION\"" android/build.gradle || unfit "the source wants another NDK"
-grep -q "buildToolsVersion = \"$BUILD_TOOLS\"" android/build.gradle || unfit "the source wants other build tools"
-grep -q "/gradle-$GRADLE_VERSION-bin.zip" android/gradle/wrapper/gradle-wrapper.properties || unfit "the source wants another Gradle"
+has() { grep -qF "$2" "android/$1" || unfit "android/$1 has no '$2'"; }
+has build.gradle "ndkVersion = \"$NDK_VERSION\""
+has build.gradle "buildToolsVersion = \"$BUILD_TOOLS\""
+has gradle/wrapper/gradle-wrapper.properties "/gradle-$GRADLE_VERSION-bin.zip"
 [[ ! -e .env ]] || unfit "the source has a .env file"
 sum() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
 [[ "$(sum android/gradle/wrapper/gradle-wrapper.jar)" == "$WRAPPER_SHA256" ]] || unfit "gradle-wrapper.jar is not the published file"
 for a in $(git ls-files | grep -E '\.(aar|so|a)$'); do
   h="$(sum "$a")"; [[ "$h" == "$WALLETCORE_SHA256" ]] && k="as Trust Wallet publishes it" || k="ORIGIN NOT CHECKED"
-  echo "  committed library $a $h: $k"; echo "$(basename "$a") ($k)" >> /out/committed-libs.txt
+  echo "  committed library $a $h: $k"; echo "$(basename "$a"), sha256 $h ($k)" >> /out/committed-libs.txt
 done
 CLONE_END
 rc=0
 bg "${BLD}/clone.log" crun clone -e GIT_TERMINAL_PROMPT=0 \
-  -v "${BLD}:/out" -v "${CTX}/clone.sh:/clone.sh:ro" "$IMG" bash /clone.sh "$vname" "$commit" "$networks" || rc=$?
+  -v "${BLD}:/out" -v "${CTX}/clone.sh:/clone.sh:ro" "$IMG" bash /clone.sh "$vname" "$vcode" "$commit" "$networks" || rc=$?
 case $rc in
   0) ;;
   4) [[ -z "$commit_arg" ]] || inv "No such commit (see the FATAL line above)"
-     nov "No source commit known for ${vname}; pass --commit." ;;
+     nov "No source tag for ${vname} (${vcode}): see the FATAL line above. If the developer names a commit, pass --commit." ;;
   5) nov "This script does not fit this release (see the FATAL line above)." ;;
   *) nov "The source could not be fetched (exit ${rc}; see built/clone.log)." ;;
 esac
 envv() { sed -n "s/^$1=//p" "${BLD}/src.env"; }
 [[ -z "$(envv TAG)" ]] || rev_source="tag $(envv TAG)"
-commit="$(envv COMMIT)"; networks="$(envv NETWORKS)"; pin="$(envv PIN)"; tags="$(envv TAGS)"; commit_sig="$(envv SIG)"
+commit="$(envv COMMIT)"; networks="$(envv NETWORKS)"; pin="$(envv PIN)"; tags="$(envv TAGS)"; commit_sig="$(envv SIG)"; tag_sig="$(envv TAGSIG)"
 [[ "$commit$networks" =~ ^[0-9a-f]{80}$ ]] || nov "The checkout reported no commit."
 pin_note="the commit recorded in the app"; [[ "$networks" == "$pin" ]] || pin_note="same files as the commit recorded in the app, ${pin}"
 
@@ -415,7 +412,7 @@ if sys.argv[1] == "prepare":
         if f and os.path.isfile(p) and not f.endswith((b".aar", b".png", b".webp")): src += open(p, "rb").read().lower() + b"\n"
     forms, shown = {}, []
     for n, v in vals.items():
-        # The whole value, how JSON or a URL would write it, and the parts of an address.
+        # As is, as in JSON or a URL, and the parts of an address.
         parts = {v, json.dumps(v)[1:-1], quote(v, safe="")} | set(re.split(r"[/@:]+", v))
         parts = {p for p in parts if len(p) >= 8 and p.lower().encode() not in src}
         if v not in parts: shown.append(n)
@@ -467,13 +464,18 @@ for top in (g, src + "/node_modules", src + "/android/app/libs"):
                 m = SO.search(n)
                 if m: origin.setdefault(m[1], (label, p))
                 elif n.endswith(".a") and "apple" not in p.lower(): static.add((label, p))
-n = [0, 0]
-for e in sorted(zipfile.ZipFile(aab).namelist()):
+n = [0, 0]; z = zipfile.ZipFile(aab)
+for e in sorted(z.namelist()):
     if not e.startswith("base/lib/"): continue
     k = e[9:]
     if k in origin: n[0] += 1; print(f"{k}|ready-made|{origin[k][0]}|{sha(origin[k][1])}")
     elif k.endswith("/libc++_shared.so"): n[0] += 1; print(f"{k}|ready-made|Android NDK|-")
     else: n[1] += 1; print(f"{k}|built here|-|-")
+# Google's libraries leave NAME.properties in the app's root folder. The open source ones are left out.
+with open("/out/closed-libs.txt", "w") as f:
+    for e in sorted(z.namelist()):
+        p = dict(re.findall(r"(?m)^(version|client)=(\S+)", z.read(e).decode("utf-8", "replace"))) if re.fullmatch(r"base/root/[^/]+\.properties", e) else {}
+        if len(p) == 2 and not re.match("firebase-(annotations|components|encoders)|transport-", p["client"]): f.write(f"{p['client']} {p['version']}\n")
 for label, path in sorted(static): print(f"linked in|ready-made|{label}|{sha(path)}")
 print(f"  native libraries in our bundle: {n[0]} ready-made, {n[1]} built here", file=sys.stderr)
 sys.exit(0 if sum(n) else 1)
@@ -560,8 +562,7 @@ done < "${BLD}/pairs.txt"
 [[ ${#PAIRS[@]} -eq ${#OFFICIAL[@]} && ${#PAIRS[@]} -gt 0 ]] || nov "Only ${#PAIRS[@]} of ${#OFFICIAL[@]} official APKs paired."
 
 ws_section "Comparison"
-# A difference is accepted only with printed evidence: root signature files, Play's SourceStamp and manifest
-# meta-data, or a resources.arsc that apktool decodes to the same files. All else is material.
+# Accepted only with printed evidence; the header names the reasons. All else is material.
 cat > "${CTX}/compare.sh" <<'CMP_END'
 #!/bin/bash
 set -uo pipefail
@@ -631,7 +632,7 @@ if [[ $c_arsc -gt 0 ]]; then
 fi
 acc=$((a_sign+a_stamp+a_mani+a_arsc)); un=$((n-acc)); (( un >= 0 )) || { echo "FATAL: accepted ${acc} exceeds raw ${n} ($tag)"; exit 3; }
 echo "TOTALS ${n} ${acc} ${un}" > "$out/summary_${tag}.txt"
-echo "  raw ${n}, accepted ${acc}, unaccounted ${un}  (full list: diff_${tag}.txt)"
+echo "  raw ${n}, accepted ${acc}, unaccounted ${un}"
 printf '%s\n' "$raw" | grep -v '^$' | head -n "$preview" | cut -c1-200 | sed 's/^/    /'
 CMP_END
 tot_raw=0; tot_acc=0; tot_un=0; pair_notes=""; files_lines=""; shown=0
@@ -657,11 +658,11 @@ libs_of() { cat "${CMP}"/native_*.txt 2>/dev/null | awk -F'|' -v p="$1" 'index($
 lib_built="$(libs_of built)"; lib_ready="$(libs_of ready)"; lib_none="$(libs_of not)"
 n_ready="$(awk -F'|' '$2=="ready-made" && !s[$3]++ {n++} END {print n+0}' "${BLD}/native-libs.txt")"
 ip_note=""; ! grep -q ' string react_native_dev_server_ip: ' "${CMP}"/diff_resources_decoded_*.txt 2>/dev/null \
-  || ip_note="The official app holds the network address of the developer's build machine (react_native_dev_server_ip). It was not copied, so it counts as a difference; the developer can fix that."$'\n'
+  || ip_note="The official app holds the network address of the developer's build machine (react_native_dev_server_ip). Not copied, so it counts as a difference."$'\n'
 if [[ "$tot_un" -eq 0 ]]; then verdict="reproducible"; rc=0; head_line="BUILDS MATCH BINARIES"
 else verdict="not_reproducible"; rc=1; head_line="BUILDS DO NOT MATCH BINARIES"; fi
 totals="Totals: raw ${tot_raw}, accepted ${tot_acc}, unaccounted ${tot_un}"
-committed_libs="$(paste -sd';' "${BLD}/committed-libs.txt" 2>/dev/null || true)"
+committed_libs="$(paste -sd';' "${BLD}/committed-libs.txt" 2>/dev/null || true)"; closed_libs="$(paste -sd';' "${BLD}/closed-libs.txt" | sed 's/;/, /g')"
 notes="${APP_ID} ${vname} (versionCode ${vcode}; Google Play splits) built from ${commit} (${rev_source}), submodule ${networks} (${pin_note}).
 Built on Linux with the developer's tool versions and folder paths; the developer builds on a Mac.
 Read from the official app, so a match proves nothing about them: versionCode, versionName, ${VALUE_NAMES// /, }, and for google-services.json ${GOOGLE_NAMES// /, }.
@@ -669,7 +670,8 @@ Official ${main} SHA-256 ${app_hash}, signer ${signer}.
 ${pair_notes%; }.
 ${totals}.
 ${ip_note}Differing native libraries built from source here: ${lib_built:-none}. Differing ready-made ones: ${lib_ready:-none}. Missing in ours: ${lib_none:-none}.
-Not rebuilt: ${n_ready} ready-made files with native code. Committed in the source: ${committed_libs:-none}."
+Not rebuilt: ${n_ready} ready-made files with native code. Committed in the source: ${committed_libs:-none}.
+Closed libraries from Google that our build puts in too (for information, no effect on the verdict): ${closed_libs:-none}."
 printf '%s\n' "$notes" > "${META}/notes.txt"
 
 ws_section "Check for private values in logs and reports"
@@ -689,13 +691,12 @@ Revision, tag (and its signature):
 Built: ${commit} (${rev_source})
 Submodule: ${networks} (${pin_note})
 Tags at the built commit: ${tags:-none}
-Tag signature: $([[ -n "$tags" ]] && echo "not checked" || echo "not applicable (no tag)")
+Tag signature: ${tag_sig:-not applicable (not built from a tag)}
 Commit signature: ${commit_sig}"
 echo
 echo "Hash legend: appHash = SHA-256 of the official ${main} (publish this one). Hashes in the Diff lines: our unsigned files (evidence only)."
-echo "Values read from the official app: see the notes in COMPARISON_RESULTS.yaml."
 echo "Native libraries, source and sha256: ${BLD}/native-libs.txt"
 [[ -z "$BUILD_LOCK_FILE" ]] || echo "build-lock.json (attach as output file): ${BUILD_LOCK_FILE}"
 echo "Do not upload ${BLD}: our APKs hold the private values."
-echo "Full lists of differences: ${CMP}/diff_*.txt"
+echo "All differences: ${CMP}/diff_*.txt"
 exit "$rc"
