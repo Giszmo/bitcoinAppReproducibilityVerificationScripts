@@ -719,6 +719,7 @@ bg to out/cmp-notes.txt compare.log ws_ctr run --rm "${UF[@]}" --network none "$
 cat out/cmp-notes.txt
 ws_diff_preview "${WS_WORKDIR}/out/files-differing.txt"
 ws_info "All lists: ${WS_WORKDIR}/out/. To compare two of our own builds: diff out/built-files.sha256 of both runs."
+[[ "$VERDICT" == reproducible || "$RECIPE_SAME" == 1 ]] || ws_no_verdict "${PKG_NAME} differs, but the release recipe of ${TAG} is not the one of ${KNOWN} that this script repeats. This script needs an update first."
 
 XCODE_NOTE=""
 [[ -z "$XCODE" ]] || XCODE_NOTE="
