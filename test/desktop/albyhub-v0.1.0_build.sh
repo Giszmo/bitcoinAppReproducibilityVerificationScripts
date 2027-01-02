@@ -477,7 +477,7 @@ if [[ "$rc" -ne 0 ]]; then
     STEP="$(sed -nE '1s/^WS-STEP //p' out/last-step.log)"
     SRCERR='^ *((\./)?([A-Za-z0-9_-]+/)*[A-Za-z0-9_]+\.go:[0-9]+:[0-9]+: |src/[^ ]+\([0-9]+,[0-9]+\): error TS)'
     BAD='dial tcp|module lookup|no required module|missing go\.sum|cannot find module|is not in std|[Kk]illed|[Nn]o space left|ENOSPC|[Cc]annot allocate|out of memory|[Tt]oo many open files|[Pp]ermission denied|[Rr]esource temporarily unavailable|[Ii]nput/output error|[Rr]ead-only file|fatal error|undefined reference|collect2|ld returned|gcc|cgo|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONN|ESOCKET|network|TLS handshake|Cannot find module|TS2307'
-    if [[ "$STEP" == web || "$STEP" == program ]] && grep -qE "$SRCERR" out/last-step.log && ! grep -qE "$BAD" out/last-step.log; then
+    if [[ "$H" == "$WORKFLOW_SHA256" && ( "$STEP" == web || "$STEP" == program ) ]] && grep -qE "$SRCERR" out/last-step.log && ! grep -qE "$BAD" out/last-step.log; then
         l="$(grep -m1 -E "$SRCERR" out/last-step.log)"
         finish ftbfs "Alby Hub ${TAG} (${BTYPE}): the build failed with a compiler error in the source, in the step \"${STEP}\". First error: ${l}. Node ${NODE}: ${NODE_WHY}. See build.log." "build failed: ${l}"
     fi
