@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# trezorOne-v0.1.15_build.sh - reproducible-build check of Trezor One (T1B1) firmware
-# Version: v0.1.15
+# trezorOne-v0.1.16_build.sh - reproducible-build check of Trezor One (T1B1) firmware
+# Version: v0.1.16
 # Organization: WalletScrutiny.com
 # Last modified by: Claude Opus 5.6 for Danny
-# Last modified on: 2027-01-01
+# Last modified on: 2027-01-02
 # Project: https://github.com/trezor/trezor-firmware
 # App ID: trezorOne
 #
@@ -23,8 +23,9 @@
 #  5. The firmware carries a ready-made bootloader (legacy/firmware/bootloader.dat). Check it
 #     against bl_check.txt, rebuild it from source and compare every byte:
 #      - from its own release tag legacy/blA.B.C with that tag's setup (Nix 2.4, poetry);
-#      - without such a tag, from the firmware tag with the environment of step 3, but only if
-#        legacy/bootloader/version.h there has the same version. The results say so.
+#      - without such a tag, from the firmware release that bl_check.txt names for it ("1.12.2
+#        shipped with fw 1.15.0"), with that release's own environment, prepared as in step 3, but
+#        only if legacy/bootloader/version.h there has the same version. The results say so.
 #
 # Set aside (195 bytes, copied from the official file, proven by the signature check):
 #   bytes 544-607 and 608-671 signatures 1 and 2; 672-735 signature 3, unused, all zero;
@@ -32,12 +33,13 @@
 # A signature or code hash that does not verify gives no verdict.
 #
 # Usage:
-#   trezorOne-v0.1.15_build.sh --version 1.15.0 [--type universal|btc-only] [--arch arm]
-#   trezorOne-v0.1.15_build.sh --binary FILE [--version 1.15.0] [--type universal|btc-only]
+#   trezorOne-v0.1.16_build.sh --version 1.15.0 [--type universal|btc-only] [--arch arm]
+#   trezorOne-v0.1.16_build.sh --binary FILE [--version 1.15.0] [--type universal|btc-only]
 #   (--binary: the firmware file, or a directory holding it. Without --type the edition is
 #   read from the file; a download is then the universal one. Versions: 1.14.0 and newer.)
 #
 # Host requirements: Bash, curl, sha256sum, and Podman or Docker. Run as a normal user.
+# GITHUB_TOKEN, when set, is used for GitHub's API in step 3; it is never needed.
 # Each run uses its own new workspace in the caller's directory and hands ownership back.
 # Exit: 0 reproducible; 1 not reproducible, ftbfs or no verdict (then no YAML); 2 invalid
 # input, root or library unavailable (no YAML); 130 stopped (no YAML).
@@ -47,7 +49,7 @@
 
 set -eEo pipefail
 
-SCRIPT_VERSION="v0.1.15"
+SCRIPT_VERSION="v0.1.16"
 SCRIPT_PATH="$(readlink -f "$0")"
 SCRIPT_SHA256="$(sha256sum "${SCRIPT_PATH}" 2>/dev/null | cut -d' ' -f1)" || true
 SCRIPT_SHA256="${SCRIPT_SHA256:-N/A}"
@@ -312,11 +314,12 @@ def bootdat(path, src, version, out):
     """The committed bootloader.dat: is it the listed one, and is it in the official file?"""
     fw, dat = src + "/legacy/firmware/", read(src + "/legacy/firmware/bootloader.dat")
     dd = sha(H(dat))
-    listed = [l.split()[0].lower() for l in read(fw + "bl_check.txt").decode().splitlines() if l.split()[1:2] == [version] and l[0] != "#"]
+    lines = [l for l in read(fw + "bl_check.txt").decode().splitlines() if l.split()[1:2] == [version] and l[0] != "#"]
+    listed = [l.split()[0].lower() for l in lines]
+    shipped = re.search(r"\bshipped with fw (\d+\.\d+\.\d+)\s*$", lines[0]) if lines else None
     in_c = "".join(re.findall(r"\\x([0-9a-f]{2})", read(fw + "bl_check.c").decode().lower()))
-    v = re.findall(r"^#define VERSION_(MAJOR|MINOR|PATCH) (\d+)\s*$", read(src + "/legacy/bootloader/version.h").decode(), re.M)
     put(out, sha=sha(dat), dd=dd, listed=listed[0] if listed else "", ok=int(dd in listed[:1]), in_c=int(dd in in_c), offset=read(path).find(dat),
-        size=len(dat), source_version=".".join(n for _, n in v) if [k for k, _ in v] == ["MAJOR", "MINOR", "PATCH"] else "unreadable")
+        size=len(dat), release=shipped[1] if shipped else "")
 
 def bootcmp(src, built, out, diff):
     o, u = read(src + "/legacy/firmware/bootloader.dat"), read(built)
@@ -416,8 +419,12 @@ fwcheck prove "${OFFICIAL}" ctx/src proof.txt \
 SIGNERS="$(val proof.txt keys)"
 ws_ok "Both official signatures verify with public keys ${SIGNERS} of the source's legacy/fw_signatures.c; the code fits the signed header"
 
-{ grep -qF 'NIX_VERSION=${NIX_VERSION:-2.31.4}' "${SRC}/build-docker.sh" || [[ "${VERSION}" == 1.14.[01] ]]; } \
-    || ws_no_verdict "upstream's build-docker.sh at ${TAG} names another Nix version; this script needs an update"
+# check_nix FOLDER VERSION: nix_env below installs Nix 2.31.4
+check_nix() {
+    grep -qF 'NIX_VERSION=${NIX_VERSION:-2.31.4}' "$1/build-docker.sh" || [[ "$2" == 1.14.[01] ]] \
+        || ws_no_verdict "upstream's build-docker.sh at legacy/v$2 names another Nix version; this script needs an update"
+}
+check_nix "${SRC}" "${VERSION}"
 
 # Ready-made binaries in the folders this firmware is built from (C11).
 mapfile -t FOLDERS < <(cd "${SRC}" && { echo legacy; for l in legacy/vendor/*; do [[ ! -L "$l" ]] || realpath -m --relative-to=. "$l"; done; } | sort -u)
@@ -428,28 +435,61 @@ PREBUILT="$(cd "${SRC}" && find "${FOLDERS[@]}" -name .git -prune -o -type f \
 # ── the bootloader inside the firmware: which one, and which source ───────────
 
 fwcheck bootdat "${OFFICIAL}" ctx/src "${BL_VERSION}" bldat.txt || ws_no_verdict "could not check the committed bootloader.dat"
-BL_TAG="legacy/bl${BL_VERSION}" BL_SOURCE_VERSION="$(val bldat.txt source_version)"
-# The clone holds every tag of the repository. Empty: there is no such tag.
+BL_TAG="legacy/bl${BL_VERSION}" BL_RELEASE="$(val bldat.txt release)"
+BL_RELEASE="${BL_RELEASE:-${VERSION}}"    # bl_check.txt names no release: the one being checked
+# The clone holds every tag of the repository. An empty value: there is no such tag.
 # shellcheck disable=SC2046
-BL_COMMIT="$(ws_ctr run --rm $(ws_user_flags) --network none -e HOME=/tmp -v "${SRC}:/s:ro" -w /s --entrypoint sh "${GIT_IMAGE}" -c '
+ws_ctr run --rm $(ws_user_flags) --network none -e HOME=/tmp -v "${SRC}:/s:ro" -w /s --entrypoint sh "${GIT_IMAGE}" -c '
     git rev-parse HEAD >/dev/null || exit 1
-    ! git show-ref --verify --quiet "refs/tags/$1" || git rev-parse "refs/tags/$1^{commit}"' sh "${BL_TAG}")" \
-    || ws_no_verdict "could not look up the tag ${BL_TAG}"
+    commit() { ! git show-ref --verify --quiet "refs/tags/$1" || git rev-parse "refs/tags/$1^{commit}"; }
+    t="$(commit "$1")" && r="$(commit "$2")" || exit 1
+    echo "tag=$t"; echo "release=$r"
+    [ -z "$r" ] || v="$(git show "$r:legacy/bootloader/version.h")" || exit 1
+    echo "$v" | sed -n "s/^#define \(VERSION_[A-Z]*\) \([0-9]*\)[[:space:]]*$/\1=\2/p"' \
+    sh "${BL_TAG}" "legacy/v${BL_RELEASE}" > "${W}/bltags.txt" || ws_no_verdict "could not look up the tags of bootloader ${BL_VERSION}"
+BL_COMMIT="$(val bltags.txt tag)" BL_RELEASE_COMMIT="$(val bltags.txt release)"
+BL_SOURCE_VERSION="$(val bltags.txt VERSION_MAJOR).$(val bltags.txt VERSION_MINOR).$(val bltags.txt VERSION_PATCH)"
 if [[ -n "${BL_COMMIT}" ]]; then
     BL_MODE=tag BL_FROM="${BL_TAG}"
     BL_ORIGIN="Bootloader ${BL_VERSION} was built from its release tag ${BL_TAG} (commit ${BL_COMMIT})."
-elif [[ "${BL_SOURCE_VERSION}" == "${BL_VERSION}" ]]; then
-    BL_MODE=firmware-tag BL_FROM="${TAG}, no tag ${BL_TAG}" BL_COMMIT="${WS_COMMIT}"
-    BL_ORIGIN="There is no tag ${BL_TAG}. Bootloader ${BL_VERSION} was built from the firmware tag ${TAG} instead (commit ${BL_COMMIT}); legacy/bootloader/version.h there says ${BL_SOURCE_VERSION}."
+elif [[ -n "${BL_RELEASE_COMMIT}" && "${BL_SOURCE_VERSION}" == "${BL_VERSION}" ]]; then
+    BL_MODE=release BL_FROM="legacy/v${BL_RELEASE}, no tag ${BL_TAG}" BL_COMMIT="${BL_RELEASE_COMMIT}"
+    WHY="instead"
+    [[ "${BL_RELEASE}" == "${VERSION}" ]] || WHY="instead, the release bl_check.txt names for it"
+    BL_ORIGIN="There is no tag ${BL_TAG}. Bootloader ${BL_VERSION} was built from the firmware tag legacy/v${BL_RELEASE} ${WHY} (commit ${BL_COMMIT}); legacy/bootloader/version.h there says ${BL_SOURCE_VERSION}."
 else
+    # Upstream wrote it in a way this script can't read: that says nothing about the source.
+    [[ -z "${BL_RELEASE_COMMIT}" || "${BL_SOURCE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+        || ws_no_verdict "no version found in legacy/bootloader/version.h at legacy/v${BL_RELEASE}; this script needs an update"
+    [[ -z "$(val bldat.txt listed)" || -n "$(val bldat.txt release)" ]] \
+        || ws_no_verdict "bl_check.txt lists bootloader ${BL_VERSION}, but this script finds no firmware release named there; it needs an update"
     BL_MODE=none BL_FROM="not rebuilt, no tag ${BL_TAG}"
-    BL_ORIGIN="Bootloader ${BL_VERSION} was not rebuilt: there is no tag ${BL_TAG}, and legacy/bootloader/version.h at ${TAG} says ${BL_SOURCE_VERSION}."
+    WHY=", and legacy/bootloader/version.h at legacy/v${BL_RELEASE} says ${BL_SOURCE_VERSION}"
+    [[ -n "${BL_RELEASE_COMMIT}" ]] || WHY=" and no tag legacy/v${BL_RELEASE}, the release bl_check.txt names for it"
+    BL_ORIGIN="Bootloader ${BL_VERSION} was not rebuilt: there is no tag ${BL_TAG}${WHY}."
 fi
 ws_info "${BL_ORIGIN//was built/will be built}"
 
 # ── build environment: every download happens here, so a failure is no verdict ─
 
-cat > "${W}/ctx/Dockerfile" <<DOCKERFILE_EOF
+# Nix fetches four archives of upstream's flake.lock through GitHub's API: without a token 60
+# requests per hour and address. The engine takes GITHUB_TOKEN from our environment by its name.
+# It is only in memory (/run/secrets, /dev/shm) during that one step, never in a layer or a log.
+# A token GitHub refuses is left out. Docker can do this only with BuildKit.
+TOKEN_ARGS=() TOKEN_MOUNT="" TOKEN_USE=""
+if [[ -n "${GITHUB_TOKEN:-}" ]] && { [[ "${WS_ENGINE}" == podman ]] || docker buildx version >/dev/null 2>&1; }; then
+    export GITHUB_TOKEN DOCKER_BUILDKIT=1
+    TOKEN_ARGS=(--secret id=github,type=env,src=GITHUB_TOKEN)
+    TOKEN_MOUNT='--mount=type=secret,id=github,mode=0444 '
+    TOKEN_USE='{ printf "machine api.github.com login x-access-token password %s\n" "$(cat /run/secrets/github)" > /dev/shm/netrc \
+ && curl -fs --max-time 30 --netrc-file /dev/shm/netrc -o /dev/null https://api.github.com/rate_limit \
+ && export NIX_CONFIG="netrc-file = /dev/shm/netrc" && echo "GITHUB_TOKEN is used for the GitHub API" \
+ || echo "GITHUB_TOKEN does not work, going on without it"; } && '
+fi
+
+# nix_env IMAGE FOLDER LOG: toolchain and Python packages of the firmware source in FOLDER/src
+nix_env() {
+    cat > "${W}/$2/Dockerfile" <<DOCKERFILE_EOF
 FROM ${ALPINE_IMAGE}
 RUN apk add --no-cache bash curl xz git shadow ca-certificates coreutils findutils grep gzip tar util-linux
 
@@ -470,13 +510,29 @@ RUN . /home/builder/.nix-profile/etc/profile.d/nix.sh && \\
 
 COPY --chown=builder:builder src /home/builder/trezor-firmware
 WORKDIR /home/builder/trezor-firmware
-RUN . /home/builder/.nix-profile/etc/profile.d/nix.sh && nix-shell --run "uv sync --locked"
+RUN ${TOKEN_MOUNT}. /home/builder/.nix-profile/etc/profile.d/nix.sh && ${TOKEN_USE}nix-shell --run "uv sync --locked"
 DOCKERFILE_EOF
+    ws_track_image "$1"
+    ws_ctr build --no-cache "${TOKEN_ARGS[@]}" -t "$1" -f "${W}/$2/Dockerfile" "${W}/$2" 2>&1 | tee "${W}/$3" \
+        || ws_no_verdict "the build environment could not be prepared, see ${W}/$3"
+}
 
 ws_info "Preparing the build environment (Nix toolchain and Python packages)..."
-ws_track_image "${ENV_TAG}"
-ws_ctr build --no-cache -t "${ENV_TAG}" -f "${W}/ctx/Dockerfile" "${W}/ctx" 2>&1 | tee "${W}/env.log" \
-    || ws_no_verdict "the build environment could not be prepared, see ${W}/env.log"
+nix_env "${ENV_TAG}" ctx env.log
+
+# A bootloader that first came with an earlier release: that release's source and environment.
+BL_IMAGE="${ENV_TAG}"
+if [[ "${BL_MODE}" == release && "${BL_RELEASE}" != "${VERSION}" ]]; then
+    ws_info "Cloning ${REPO} at legacy/v${BL_RELEASE} for the bootloader..."
+    FW_COMMIT="${WS_COMMIT}" FW_TAG_TYPE="${WS_TAG_TYPE}"
+    ws_git_checkout "${GIT_IMAGE}" "${REPO}" "legacy/v${BL_RELEASE}" "${W}/blctx/src"
+    [[ "${WS_COMMIT}" == "${BL_COMMIT}" ]] || ws_no_verdict "the tag legacy/v${BL_RELEASE} moved during this run"
+    WS_COMMIT="${FW_COMMIT}" WS_TAG_TYPE="${FW_TAG_TYPE}"
+    check_nix "${W}/blctx/src" "${BL_RELEASE}"
+    ws_info "Preparing the environment of legacy/v${BL_RELEASE}..."
+    BL_IMAGE="${BL_ENV_TAG}"
+    nix_env "${BL_IMAGE}" blctx blenv.log
+fi
 
 # The setup of bootloader release tags: that tag's ci/Dockerfile (Nix 2.4, root, sandbox off).
 if [[ "${BL_MODE}" == tag ]]; then
@@ -517,19 +573,21 @@ compile_failed() {
     ws_no_verdict "$1: the build failed without a clear compiler or linker error, see ${log}"
 }
 
-# nix_build NAME BITCOIN_ONLY COMMANDS: in the environment of the firmware tag, no network
+# nix_build IMAGE NAME BITCOIN_ONLY COMMANDS: in an environment made by nix_env, no network
 nix_build() {
-    ws_track_container "$1"
-    ws_ctr run --name "$1" --network none -e BITCOIN_ONLY="$2" -e PRODUCTION=1 -e UV_OFFLINE=1 -e UV_NO_SYNC=1 -e WS_CMD="$3" "${ENV_TAG}" bash -c '
+    ws_ctr run --name "$2" --network none -e BITCOIN_ONLY="$3" -e PRODUCTION=1 -e UV_OFFLINE=1 -e UV_NO_SYNC=1 -e WS_CMD="$4" "$1" bash -c '
         . /home/builder/.nix-profile/etc/profile.d/nix.sh
         mkdir /home/builder/out
         exec nix-shell --run "set -e; cd legacy; git clean -dfx -e .venv; $WS_CMD"' 2>&1
 }
+# Here and not in nix_build: that runs in a pipe, where the library's list would be lost.
+ws_track_container "${FW_RUN}"
+ws_track_container "${BL_RUN}"
 BL_MAKE="make -C vendor/libopencm3 lib/stm32/f2 && make && make -C bootloader"   # first three steps of cibuild
 
 ws_info "Compiling the ${TYPE} firmware, no network..."
 # The toolchain lines are only for the report; a gap there must not stop a finished build.
-nix_build "${FW_RUN}" "${BITCOIN_ONLY}" 'uv run script/cibuild
+nix_build "${ENV_TAG}" "${FW_RUN}" "${BITCOIN_ONLY}" 'uv run script/cibuild
     cp firmware/trezor.bin /home/builder/out/firmware.bin
     { arm-none-eabi-gcc --version | head -n 1
       for l in libc.a libgcc.a libnosys.a; do sha256sum "$(arm-none-eabi-gcc -mcpu=cortex-m3 -mthumb -msoft-float -print-file-name=$l)"; done; } > /home/builder/out/toolchain.txt || true' \
@@ -538,14 +596,13 @@ ws_ctr cp "${FW_RUN}:/home/builder/out/." "${W}/built/" || ws_no_verdict "could 
 [[ -s "${W}/built/firmware.bin" ]] || ws_no_verdict "the build left no firmware file"
 
 case "${BL_MODE}" in
-    firmware-tag)
-        ws_info "Compiling bootloader ${BL_VERSION} from ${TAG}, BITCOIN_ONLY=0, no network..."
-        nix_build "${BL_RUN}" 0 "uv run sh -c '${BL_MAKE}'; cp bootloader/bootloader.bin /home/builder/out/" \
-            | tee "${W}/bootloader.log" || compile_failed "bootloader ${BL_VERSION} at ${TAG}" bootloader.log
+    release)
+        ws_info "Compiling bootloader ${BL_VERSION} from legacy/v${BL_RELEASE}, BITCOIN_ONLY=0, no network..."
+        nix_build "${BL_IMAGE}" "${BL_RUN}" 0 "uv run sh -c '${BL_MAKE}'; cp bootloader/bootloader.bin /home/builder/out/" \
+            | tee "${W}/bootloader.log" || compile_failed "bootloader ${BL_VERSION} at legacy/v${BL_RELEASE}" bootloader.log
         BL_OUT=/home/builder/out/bootloader.bin ;;
     tag)
         ws_info "Compiling bootloader ${BL_VERSION} from ${BL_TAG}..."
-        ws_track_container "${BL_RUN}"
         ws_ctr run --name "${BL_RUN}" -e BITCOIN_ONLY=0 -e PRODUCTION=1 "${BL_ENV_TAG}" \
             nix-shell /src/ci/shell.nix --run "poetry run sh -c '${BL_MAKE}'" 2>&1 \
             | tee "${W}/bootloader.log" || compile_failed "bootloader ${BL_VERSION} at ${BL_TAG}" bootloader.log
